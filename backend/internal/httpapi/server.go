@@ -313,7 +313,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 
 	s.mux.Handle("/api/", s.requireAuth(authed))
 
-	return s, withCORS(deps.Cfg.FrontendOrigin, logRequests(deps.Log, s.mux))
+	return s, withCORS(deps.Cfg.FrontendOrigin, requestID(s.instrument(s.recoverPanics(s.mux))))
 }
 
 func (s *Server) isSecure(r *http.Request) bool {

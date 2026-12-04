@@ -2,16 +2,16 @@ package httpapi
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 )
 
 type statusResponseWriter struct {
 	http.ResponseWriter
-	status int
-	wrote  bool
+	status    int
+	wrote     bool
+	requestID string
+	errCode   string
 }
 
 func (w *statusResponseWriter) WriteHeader(status int) {
@@ -39,13 +39,21 @@ func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-func logRequests(log *slog.Logger, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		sw := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(sw, r)
-		log.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.status, "dur", time.Since(start).String())
-	})
+// findStatusWriter walks the Unwrap chain to the instrumented writer, so
+// writeError can reach the request ID and record the error code without any
+// handler passing the request through.
+func findStatusWriter(w http.ResponseWriter) *statusResponseWriter {
+	for w != nil {
+		if sw, ok := w.(*statusResponseWriter); ok {
+			return sw
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = u.Unwrap()
+	}
+	return nil
 }
 
 type ctxKey int
@@ -54,6 +62,7 @@ const (
 	userKey    ctxKey = 1
 	roleKey    ctxKey = 2
 	sessionKey ctxKey = 3
+	stateKey   ctxKey = 4
 )
 
 func withUser(ctx context.Context, userID string, role ...string) context.Context {
@@ -96,6 +105,7 @@ func userRoleFrom(ctx context.Context) string {
 // token TTL.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stateFrom(r.Context()).setRoute(patternOf(next, r))
 		header := r.Header.Get("Authorization")
 		token, ok := strings.CutPrefix(header, "Bearer ")
 		token = strings.TrimSpace(token)
@@ -115,6 +125,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				return
 			}
 		}
+		stateFrom(r.Context()).setUser(userID)
 		ctx := withUser(r.Context(), userID, role)
 		next.ServeHTTP(w, r.WithContext(withSession(ctx, sessionID)))
 	})
@@ -139,7 +150,8 @@ func withCORS(origin string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
