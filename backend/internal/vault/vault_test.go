@@ -308,3 +308,28 @@ func TestEnvelopeFormatIsStable(t *testing.T) {
 		t.Fatalf("unexpected envelope shape: %s", enc)
 	}
 }
+
+func TestNeedsRotationKidlessEnvelopeRequiresPrimaryToOpenIt(t *testing.T) {
+	legacy := legacyEnvelope(t, "old-secret", []byte(`{"a":1}`))
+
+	sameID, err := NewRing(Key{ID: LegacyKeyID, Secret: "new-secret"}, Key{ID: "old", Secret: "old-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameID.NeedsRotation(legacy) {
+		t.Fatal("kid-less envelope sealed by a previous key must need rotation when the primary id is v0")
+	}
+
+	own := legacyEnvelope(t, "new-secret", []byte(`{"a":1}`))
+	if sameID.NeedsRotation(own) {
+		t.Fatal("kid-less envelope opened by the primary key must not need rotation")
+	}
+
+	renamed, err := NewRing(Key{ID: "v1", Secret: "new-secret"}, Key{ID: LegacyKeyID, Secret: "old-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !renamed.NeedsRotation(legacy) {
+		t.Fatal("kid-less envelope must need rotation when the primary id is not v0")
+	}
+}

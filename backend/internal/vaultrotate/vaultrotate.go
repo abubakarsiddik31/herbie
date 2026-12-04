@@ -90,6 +90,9 @@ func Run(ctx context.Context, pool *pgxpool.Pool, ring *vault.Ring, opts Options
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+		return rep, fmt.Errorf("set lock timeout: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `LOCK TABLE user_provider_keys, workflow_credentials IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		return rep, fmt.Errorf("lock tables: %w", err)
 	}

@@ -129,11 +129,27 @@ func KeyID(raw json.RawMessage) (id string, ok bool) {
 	return env.KID, true
 }
 
-// NeedsRotation reports whether raw is an envelope not written under the
-// primary key. Plaintext (non-envelope) values return false.
+// NeedsRotation reports whether raw is an envelope not sealed by the primary
+// key. Plaintext (non-envelope) values return false. An envelope without a kid
+// carries no proof of which key sealed it, so it only counts as already under
+// the primary key when the primary key itself opens it.
 func (r *Ring) NeedsRotation(raw json.RawMessage) bool {
-	id, ok := KeyID(raw)
-	return ok && id != r.primary.id
+	env, ok := parseEnvelope(raw)
+	if !ok {
+		return false
+	}
+	if env.KID != "" {
+		return env.KID != r.primary.id
+	}
+	if r.primary.id != LegacyKeyID {
+		return true
+	}
+	data, err := base64.StdEncoding.DecodeString(env.Enc)
+	if err != nil {
+		return true
+	}
+	_, err = open(r.primary, data)
+	return err != nil
 }
 
 // Encrypt encrypts plaintext with the primary key and returns a JSON envelope.

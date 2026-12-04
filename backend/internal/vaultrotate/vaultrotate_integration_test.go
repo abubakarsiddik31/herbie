@@ -30,6 +30,9 @@ func tempPool(t *testing.T) *pgxpool.Pool {
 
 	name := fmt.Sprintf("herbie_rotate_%d", time.Now().UnixNano())
 	if _, err := admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE "%s"`, name)); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("cannot create temporary database: %v", err)
+		}
 		t.Skipf("cannot create temporary database: %v", err)
 	}
 	t.Cleanup(func() {
