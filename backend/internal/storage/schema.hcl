@@ -955,7 +955,7 @@ table "documents" {
   column "status" {
     type    = text
     null    = false
-    default = "processing"
+    default = "pending"
   }
   column "error" {
     type = text
@@ -971,8 +971,34 @@ table "documents" {
     null    = false
     default = sql("now()")
   }
+  column "content_hash" {
+    type = text
+    null = true
+  }
+  column "attempts" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+  column "next_attempt_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  column "locked_at" {
+    type = timestamptz
+    null = true
+  }
+  column "status_changed_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
   primary_key {
     columns = [column.id]
+  }
+  check "documents_status_chk" {
+    expr = "status IN ('pending', 'processing', 'ready', 'failed')"
   }
   foreign_key "documents_user_id_fkey" {
     columns     = [column.user_id]
@@ -989,6 +1015,27 @@ table "documents" {
   }
   index "idx_documents_project" {
     columns = [column.project_id]
+  }
+  index "idx_documents_hash_scope" {
+    unique  = true
+    on {
+      column = column.user_id
+    }
+    on {
+      expr = "COALESCE(project_id, '00000000-0000-0000-0000-000000000000'::uuid)"
+    }
+    on {
+      column = column.content_hash
+    }
+    where = sql("content_hash IS NOT NULL")
+  }
+  index "idx_documents_queue" {
+    columns = [column.next_attempt_at]
+    where   = sql("status = 'pending'")
+  }
+  index "idx_documents_locked" {
+    columns = [column.locked_at]
+    where   = sql("status = 'processing'")
   }
 }
 
