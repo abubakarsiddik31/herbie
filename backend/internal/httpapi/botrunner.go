@@ -12,6 +12,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem/model"
 	"github.com/abubakarsiddik31/golem/tool"
 )
@@ -411,7 +412,9 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 	// Fail-open; a summary's summarizer spend lands as a compaction
 	// usage event on the parent ctx, matching the live path's metering.
 	spec, history, _ := s.maybeCompact(parent, run.UserID, run.ConversationID, spec, fullHistory(path))
+	runStart := time.Now()
 	outcome, err := s.botAgent.Run(runCtx, deps, history, run.Task, nil, sink, tools, spec)
+	s.observeRun(telemetry.AgentKindBot, runStart, outcome, err)
 	deferred := false // cycle 0 persists positionally; resumes use the paused path's payload set
 	pauses := 0
 	startParentID := promptID
@@ -591,8 +594,10 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 		}
 		deferred = true
 		resumeSkip = pausedKnownRows(resumeRows)
+		runStart = time.Now()
 		outcome, err = s.botAgent.RunDeferred(runCtx, deps, resumeHistory,
 			golem.DeferredResults{Approvals: resolutions}, sink, tools, spec)
+		s.observeRun(telemetry.AgentKindBot, runStart, outcome, err)
 	}
 }
 

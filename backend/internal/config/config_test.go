@@ -412,3 +412,19 @@ func TestLoadReadyCheckTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadMetricsConfig(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/gc")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("GEMINI_API_KEY", "k")
+	cfg, err := Load()
+	if err != nil || cfg.MetricsEnabled || cfg.MetricsToken != "" {
+		t.Fatalf("defaults = %v %q %v", cfg.MetricsEnabled, cfg.MetricsToken, err)
+	}
+	t.Setenv("METRICS_ENABLED", "true")
+	t.Setenv("METRICS_TOKEN", "tok")
+	cfg, err = Load()
+	if err != nil || !cfg.MetricsEnabled || cfg.MetricsToken != "tok" {
+		t.Fatalf("override = %v %q %v", cfg.MetricsEnabled, cfg.MetricsToken, err)
+	}
+}

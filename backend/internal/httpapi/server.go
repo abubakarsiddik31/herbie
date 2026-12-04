@@ -19,6 +19,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/ratelimit"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 )
@@ -84,6 +85,9 @@ type ServerDeps struct {
 	Account AccountStore
 	// Ready serves /readyz. Nil reports ready with no checks.
 	Ready *health.Checker
+	// Metrics records operational metrics; nil disables them. /metrics is
+	// served only when Cfg.MetricsEnabled is also set.
+	Metrics *telemetry.Metrics
 	// SemanticEmbedder reranks message-search hits by embedding similarity.
 	// Nil = semantic search is reported unavailable and FTS is used.
 	SemanticEmbedder MessageEmbedder
@@ -116,8 +120,9 @@ type MCPServerStore interface {
 type RagSearchFunc func(ctx context.Context, userID, query string, k int, docIDs []string) ([]rag.Scored, rag.UsageReport, error)
 
 type Server struct {
-	deps ServerDeps
-	mux  *http.ServeMux
+	deps    ServerDeps
+	metrics *telemetry.Metrics
+	mux     *http.ServeMux
 	// runner drains the bot run queue once StartBotRunner boots it; nil
 	// until then, so the cancel/wake/resume plumbing is a no-op. It is an
 	// atomic pointer because StartBotRunner writes it once at boot while
@@ -153,7 +158,10 @@ func NewServerWithRunner(deps ServerDeps) (*Server, http.Handler) {
 }
 
 func newServer(deps ServerDeps) (*Server, http.Handler) {
-	s := &Server{deps: deps, mux: http.NewServeMux(), botAgent: deps.Agent}
+	s := &Server{deps: deps, metrics: deps.Metrics, mux: http.NewServeMux(), botAgent: deps.Agent}
+	if s.metrics != nil && deps.Usage != nil {
+		s.deps.Usage = meteredUsage{UsageStore: deps.Usage, metrics: s.metrics}
+	}
 	s.authLimiter = ratelimit.New(deps.Cfg.AuthRateLimitMax, deps.Cfg.AuthRateLimitWindow)
 	for _, raw := range deps.Cfg.TrustedProxies {
 		prefix, err := netip.ParsePrefix(raw)
@@ -169,6 +177,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	})
 
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
+	s.mountMetrics()
 
 	// Public (unauthenticated) auth endpoints.
 	s.mux.HandleFunc("POST /api/auth/register", s.handleRegister)

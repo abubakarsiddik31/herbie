@@ -102,6 +102,8 @@ func (s *Server) instrument(next http.Handler) http.Handler {
 	log := s.deps.Log
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		s.metrics.RequestStarted()
+		defer s.metrics.RequestEnded()
 		id := reqid.From(r.Context())
 		st := &reqState{}
 		r = r.WithContext(context.WithValue(r.Context(), stateKey, st))
@@ -110,6 +112,7 @@ func (s *Server) instrument(next http.Handler) http.Handler {
 		next.ServeHTTP(sw, r)
 
 		route := routeLabel(st, r.Pattern)
+		s.metrics.RequestFinished(route, sw.status, time.Since(start))
 		_, userID := st.snapshot()
 		attrs := []any{
 			"request_id", id,
@@ -158,6 +161,7 @@ func (s *Server) recoverPanics(next http.Handler) http.Handler {
 			if rec == http.ErrAbortHandler {
 				panic(rec)
 			}
+			s.metrics.Panic()
 			s.deps.Log.Error("panic recovered",
 				"request_id", reqid.From(r.Context()),
 				"method", r.Method,

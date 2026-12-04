@@ -12,6 +12,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem/model"
 )
 
@@ -151,10 +152,12 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
 	// positional boundary can land mid-batch. Rows replayed verbatim are
 	// skipped; resolutions and new answers carry this run's identity and are
 	// persisted at the paused tail.
+	runStart := time.Now()
 	outcome, err := s.agentFor(ctx, userID).RunDeferred(ctx,
 		s.buildDeps(userID, convID, projectScope(conv), &sources, &sourcesMu, s.botFor(ctx, userID, conv.BotID)),
 		history, golem.DeferredResults{Approvals: resolutions},
 		sink, tools, spec)
+	s.observeRun(telemetry.AgentKindChat, runStart, outcome, err)
 	if err != nil {
 		s.persistFailure(ctx, userID, convID, spec, startParentID, skip, 0, err, sink)
 		return

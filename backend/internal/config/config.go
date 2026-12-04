@@ -52,7 +52,11 @@ type Config struct {
 	TrustedProxies      []string
 	// ReadyCheckTimeout bounds each dependency probe behind /readyz.
 	ReadyCheckTimeout time.Duration
-	SMTP              SMTPConfig
+	// MetricsEnabled serves Prometheus metrics on /metrics (404 when off).
+	// MetricsToken, when set, is required as a bearer token.
+	MetricsEnabled bool
+	MetricsToken   string
+	SMTP           SMTPConfig
 	// AllowUserProviderKeys lets users store their own provider keys, which
 	// override the server keys for their runs.
 	AllowUserProviderKeys bool
@@ -415,6 +419,8 @@ func Load() (Config, error) {
 		AuthRateLimitWindow:       rateWindow,
 		TrustedProxies:            trustedProxies,
 		ReadyCheckTimeout:         readyTimeout,
+		MetricsEnabled:            envBool("METRICS_ENABLED", false),
+		MetricsToken:              os.Getenv("METRICS_TOKEN"),
 		SMTP: SMTPConfig{
 			Host:           os.Getenv("SMTP_HOST"),
 			Port:           smtpPort,

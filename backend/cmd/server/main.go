@@ -27,6 +27,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mailer"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/weaviate"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 )
@@ -252,6 +253,15 @@ func main() {
 		readyChecks[2].Ping = minioStore.Ping
 	}
 
+	readyChecker := health.NewChecker(readyChecks, cfg.ReadyCheckTimeout, 2*time.Second)
+	var metrics *telemetry.Metrics
+	if cfg.MetricsEnabled {
+		metrics = telemetry.NewMetrics()
+		metrics.RegisterDependencies(readyChecker)
+		metrics.RegisterQueueDepth(storage.NewBotRuns(pool).CountQueued, 5*time.Second, 2*time.Second)
+		go refreshReadiness(ctx, readyChecker, 15*time.Second)
+	}
+
 	botSrv, handler := httpapi.NewServerWithRunner(httpapi.ServerDeps{
 		Cfg:              cfg,
 		Log:              log,
@@ -294,7 +304,8 @@ func main() {
 		Vectors:          vectors,
 		Objects:          objects,
 		Account:          storage.NewAccounts(pool),
-		Ready:            health.NewChecker(readyChecks, cfg.ReadyCheckTimeout, 2*time.Second),
+		Ready:            readyChecker,
+		Metrics:          metrics,
 		SemanticEmbedder: semanticEmbedder,
 	})
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
@@ -323,6 +334,22 @@ func main() {
 		log.Error("shutdown", "err", err)
 	}
 	log.Info("stopped")
+}
+
+// refreshReadiness keeps the dependency gauge fresh when nothing else is
+// polling /readyz. It goes through the checker, so it shares the cache and
+// coalescing with real readiness requests.
+func refreshReadiness(ctx context.Context, checker *health.Checker, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		checker.Report(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // oauthProviders builds the configured social-login providers in display

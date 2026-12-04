@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem/model"
 	"github.com/abubakarsiddik31/golem/tool"
 )
@@ -202,7 +204,9 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
 		deps := s.buildDeps(userID, convID, projectScope(conv), &sources, &sourcesMu, nil)
 		runSpec := spec
 		runSpec.Model = modelID
+		runStart := time.Now()
 		outcome, runErr := s.agentFor(ctx, userID).Run(ctx, deps, history, req.Content, parts, discardSink{}, tools, runSpec)
+		s.observeRun(telemetry.AgentKindChat, runStart, outcome, runErr)
 		if runErr != nil {
 			if ctx.Err() != nil {
 				writeError(w, http.StatusRequestTimeout, "cancelled", "compare cancelled")
