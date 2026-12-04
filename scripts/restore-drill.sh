@@ -16,6 +16,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/.." && pwd)
 # shellcheck source=pg-common.sh
+# shellcheck source-path=SCRIPTDIR
 . "$here/pg-common.sh"
 
 base=${DRILL_PG_BASE:-postgres://postgres:postgres@localhost:5432}

@@ -17,6 +17,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=pg-common.sh
+# shellcheck source-path=SCRIPTDIR
 . "$here/pg-common.sh"
 
 usage() {
