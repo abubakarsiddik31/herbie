@@ -14,6 +14,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/config"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/cost"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/health"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mailer"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/ratelimit"
@@ -81,6 +82,8 @@ type ServerDeps struct {
 	Objects    storage.ObjectStore
 	// Account handles data export and account deletion. Nil = feature off.
 	Account AccountStore
+	// Ready serves /readyz. Nil reports ready with no checks.
+	Ready *health.Checker
 	// SemanticEmbedder reranks message-search hits by embedding similarity.
 	// Nil = semantic search is reported unavailable and FTS is used.
 	SemanticEmbedder MessageEmbedder
@@ -164,6 +167,8 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+
+	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
 
 	// Public (unauthenticated) auth endpoints.
 	s.mux.HandleFunc("POST /api/auth/register", s.handleRegister)

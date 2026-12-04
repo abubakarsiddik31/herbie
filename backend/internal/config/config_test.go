@@ -390,3 +390,25 @@ func TestLoadVaultKeyRejectsDuplicateID(t *testing.T) {
 		t.Fatal("expected duplicate key id error")
 	}
 }
+
+func TestLoadReadyCheckTimeout(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/gc")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("GEMINI_API_KEY", "k")
+
+	cfg, err := Load()
+	if err != nil || cfg.ReadyCheckTimeout != 2*time.Second {
+		t.Fatalf("default = %v %v", cfg.ReadyCheckTimeout, err)
+	}
+	t.Setenv("READY_CHECK_TIMEOUT", "750ms")
+	cfg, err = Load()
+	if err != nil || cfg.ReadyCheckTimeout != 750*time.Millisecond {
+		t.Fatalf("override = %v %v", cfg.ReadyCheckTimeout, err)
+	}
+	for _, bad := range []string{"soon", "0s", "-1s"} {
+		t.Setenv("READY_CHECK_TIMEOUT", bad)
+		if _, err := Load(); err == nil {
+			t.Fatalf("READY_CHECK_TIMEOUT=%q accepted", bad)
+		}
+	}
+}

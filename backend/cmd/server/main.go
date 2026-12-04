@@ -22,6 +22,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/config"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/cost"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/health"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/httpapi"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mailer"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
@@ -242,6 +243,15 @@ func main() {
 		titles = chat.NewTitleGenerator(registry, cfg.TitleModel)
 	}
 
+	readyChecks := []health.Check{
+		{Name: "postgres", Hard: true, Ping: pool.Ping},
+		{Name: "weaviate", Hard: cfg.RAG.Enabled, Ping: vs.Ready},
+		{Name: "minio", Hard: cfg.RAG.Enabled},
+	}
+	if minioStore, ok := objects.(*storage.MinIOStore); ok {
+		readyChecks[2].Ping = minioStore.Ping
+	}
+
 	botSrv, handler := httpapi.NewServerWithRunner(httpapi.ServerDeps{
 		Cfg:              cfg,
 		Log:              log,
@@ -284,6 +294,7 @@ func main() {
 		Vectors:          vectors,
 		Objects:          objects,
 		Account:          storage.NewAccounts(pool),
+		Ready:            health.NewChecker(readyChecks, cfg.ReadyCheckTimeout, 2*time.Second),
 		SemanticEmbedder: semanticEmbedder,
 	})
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: handler, ReadHeaderTimeout: 10 * time.Second}

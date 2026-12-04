@@ -50,7 +50,9 @@ type Config struct {
 	AuthRateLimitMax    int
 	AuthRateLimitWindow time.Duration
 	TrustedProxies      []string
-	SMTP                SMTPConfig
+	// ReadyCheckTimeout bounds each dependency probe behind /readyz.
+	ReadyCheckTimeout time.Duration
+	SMTP              SMTPConfig
 	// AllowUserProviderKeys lets users store their own provider keys, which
 	// override the server keys for their runs.
 	AllowUserProviderKeys bool
@@ -367,6 +369,14 @@ func Load() (Config, error) {
 		}
 		rateWindow = parsed
 	}
+	readyTimeout := 2 * time.Second
+	if raw := os.Getenv("READY_CHECK_TIMEOUT"); raw != "" {
+		parsed, perr := time.ParseDuration(raw)
+		if perr != nil || parsed <= 0 {
+			return Config{}, fmt.Errorf("invalid READY_CHECK_TIMEOUT: %q", raw)
+		}
+		readyTimeout = parsed
+	}
 	var trustedProxies []string
 	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); raw != "" {
 		for _, p := range strings.Split(raw, ",") {
@@ -404,6 +414,7 @@ func Load() (Config, error) {
 		AuthRateLimitMax:          envIntOr("AUTH_RATE_LIMIT_MAX", 20),
 		AuthRateLimitWindow:       rateWindow,
 		TrustedProxies:            trustedProxies,
+		ReadyCheckTimeout:         readyTimeout,
 		SMTP: SMTPConfig{
 			Host:           os.Getenv("SMTP_HOST"),
 			Port:           smtpPort,
