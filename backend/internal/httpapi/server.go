@@ -21,6 +21,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
+	"github.com/abubakarsiddik31/golem/model"
 )
 
 // ServerDeps carries the wired collaborators. Stores are narrow interfaces
@@ -143,6 +144,9 @@ type Server struct {
 	// bud holds the in-process budget reservations and suspension cache;
 	// like runs, it assumes a single server instance.
 	bud budgetRuntime
+	// workflowModels overrides how workflow LLM nodes resolve a model
+	// (tests); nil resolves through the chat model registry.
+	workflowModels func(modelName string) (model.StreamingModel, error)
 }
 
 // NewServer builds the root handler, CORS outermost. Auth endpoints are

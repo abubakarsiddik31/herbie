@@ -60,3 +60,46 @@ func TestEveryRunCallSiteIsGated(t *testing.T) {
 		t.Fatalf("run call sites without s.admit/s.admitRun: %v", offenders)
 	}
 }
+
+// TestWorkflowModelResolversAreMetered fails when an ExecutionEnvironment is
+// built with a ModelResolver that bypasses meteredResolver: workflow LLM
+// nodes would then spend tokens the ledger never sees.
+func TestWorkflowModelResolversAreMetered(t *testing.T) {
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			kv, ok := n.(*ast.KeyValueExpr)
+			if !ok {
+				return true
+			}
+			if key, ok := kv.Key.(*ast.Ident); !ok || key.Name != "ModelResolver" {
+				return true
+			}
+			sites++
+			call, ok := kv.Value.(*ast.CallExpr)
+			sel, isSel := ast.Expr(nil), false
+			if ok {
+				sel, isSel = call.Fun.(*ast.SelectorExpr)
+			}
+			if !isSel || sel.(*ast.SelectorExpr).Sel.Name != "meteredResolver" {
+				t.Errorf("%s: ModelResolver must be s.meteredResolver(...)", fset.Position(kv.Pos()))
+			}
+			return true
+		})
+	}
+	if sites < 3 {
+		t.Fatalf("found %d ModelResolver sites, expected the manual, webhook and chat-tool paths", sites)
+	}
+}
