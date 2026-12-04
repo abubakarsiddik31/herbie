@@ -1,11 +1,44 @@
 package vault
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
+
+func legacyEnvelope(t *testing.T, secret string, plaintext []byte) json.RawMessage {
+	t.Helper()
+	h := sha256.Sum256([]byte(secret))
+	block, err := aes.NewCipher(h[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	sealed := gcm.Seal(nonce, nonce, plaintext, nil)
+	return json.RawMessage(`{"_enc":"` + base64.StdEncoding.EncodeToString(sealed) + `"}`)
+}
+
+func mustRing(t *testing.T, primary Key, others ...Key) *Ring {
+	t.Helper()
+	r, err := NewRing(primary, others...)
+	if err != nil {
+		t.Fatalf("NewRing: %v", err)
+	}
+	return r
+}
 
 func TestVaultEncryptDecrypt(t *testing.T) {
 	v := New("super-secret-master-key-12345678")
@@ -141,5 +174,137 @@ func TestSanitizeValue(t *testing.T) {
 	}
 	if nestedList[1] != 123 {
 		t.Errorf("expected number intact, got %v", nestedList[1])
+	}
+}
+
+func TestLegacyEnvelopeDecryptsUnderRing(t *testing.T) {
+	legacy := legacyEnvelope(t, "old-secret", []byte("sk-legacy"))
+	if id, ok := KeyID(legacy); !ok || id != LegacyKeyID {
+		t.Fatalf("KeyID = %q, %v; want %q, true", id, ok, LegacyKeyID)
+	}
+
+	ring := mustRing(t, Key{"v1", "new-secret"}, Key{"v0", "old-secret"})
+	plain, err := ring.Decrypt(legacy)
+	if err != nil || string(plain) != "sk-legacy" {
+		t.Fatalf("decrypt legacy: %q, %v", plain, err)
+	}
+	if !ring.NeedsRotation(legacy) {
+		t.Fatal("legacy envelope should need rotation under a v1 primary")
+	}
+}
+
+func TestLegacyEnvelopeTriedAgainstEveryKey(t *testing.T) {
+	legacy := legacyEnvelope(t, "old-secret", []byte("x"))
+	ring := mustRing(t, Key{"v2", "newest"}, Key{"mid", "middle"}, Key{"old", "old-secret"})
+	plain, err := ring.DecryptStrict(legacy)
+	if err != nil || string(plain) != "x" {
+		t.Fatalf("decrypt: %q, %v", plain, err)
+	}
+}
+
+func TestEncryptCarriesPrimaryKeyID(t *testing.T) {
+	ring := mustRing(t, Key{"2026-12", "s3cret-primary"})
+	enc, err := ring.Encrypt([]byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := KeyID(enc); !ok || id != "2026-12" {
+		t.Fatalf("KeyID = %q, %v", id, ok)
+	}
+	if ring.NeedsRotation(enc) {
+		t.Fatal("fresh envelope must not need rotation")
+	}
+	if ring.PrimaryID() != "2026-12" {
+		t.Fatalf("PrimaryID = %q", ring.PrimaryID())
+	}
+	if got := New("whatever").PrimaryID(); got != LegacyKeyID {
+		t.Fatalf("New primary id = %q", got)
+	}
+}
+
+func TestKeySwapOldRowsDecryptViaPrevious(t *testing.T) {
+	oldRing := mustRing(t, Key{"v0", "old-secret"})
+	enc, err := oldRing.Encrypt([]byte("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	swapped := mustRing(t, Key{"v1", "new-secret"}, Key{"v0", "old-secret"})
+	plain, err := swapped.Decrypt(enc)
+	if err != nil || string(plain) != "payload" {
+		t.Fatalf("decrypt via previous: %q, %v", plain, err)
+	}
+
+	fresh, err := swapped.Encrypt([]byte("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := KeyID(fresh); id != "v1" {
+		t.Fatalf("new writes must use the primary, got %q", id)
+	}
+	if _, err := mustRing(t, Key{"v0", "old-secret"}).Decrypt(fresh); !errors.Is(err, ErrUnknownKey) {
+		t.Fatalf("old-only ring reading a v1 row: want ErrUnknownKey, got %v", err)
+	}
+}
+
+func TestWrongOrUnknownKeyErrors(t *testing.T) {
+	enc, err := mustRing(t, Key{"v1", "right"}).Encrypt([]byte("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mustRing(t, Key{"v1", "wrong"}).Decrypt(enc); !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("same id, wrong secret: want ErrDecryptionFailed, got %v", err)
+	}
+	if _, err := mustRing(t, Key{"v9", "other"}).Decrypt(enc); !errors.Is(err, ErrUnknownKey) {
+		t.Fatalf("unknown kid: want ErrUnknownKey, got %v", err)
+	}
+
+	legacy := legacyEnvelope(t, "right", []byte("payload"))
+	if _, err := mustRing(t, Key{"v1", "wrong"}, Key{"v0", "alsowrong"}).Decrypt(legacy); !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("legacy with no matching key: want ErrDecryptionFailed, got %v", err)
+	}
+}
+
+func TestDecryptStrictRejectsNonEnvelope(t *testing.T) {
+	ring := mustRing(t, Key{"v1", "k"})
+	for _, raw := range []string{`{"token":"plain"}`, `"str"`, `null`, ``} {
+		if _, err := ring.DecryptStrict(json.RawMessage(raw)); !errors.Is(err, ErrNotEncrypted) {
+			t.Errorf("DecryptStrict(%q) = %v, want ErrNotEncrypted", raw, err)
+		}
+	}
+	if _, ok := KeyID(json.RawMessage(`{"token":"plain"}`)); ok {
+		t.Fatal("KeyID must report not-an-envelope for plaintext")
+	}
+	if ring.NeedsRotation(json.RawMessage(`{"token":"plain"}`)) {
+		t.Fatal("plaintext does not need rotation")
+	}
+}
+
+func TestNewRingValidation(t *testing.T) {
+	cases := map[string][]Key{
+		"empty primary id":     {{"", "s"}},
+		"empty primary secret": {{"v1", ""}},
+		"duplicate id":         {{"v1", "a"}, {"v1", "b"}},
+		"empty previous id":    {{"v1", "a"}, {"", "b"}},
+	}
+	for name, keys := range cases {
+		if _, err := NewRing(keys[0], keys[1:]...); !errors.Is(err, ErrInvalidKeyRing) {
+			t.Errorf("%s: want ErrInvalidKeyRing, got %v", name, err)
+		}
+	}
+}
+
+func TestEnvelopeFormatIsStable(t *testing.T) {
+	enc, err := mustRing(t, Key{"v1", "k"}).Encrypt([]byte("p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(enc, &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m) != 2 || m["kid"] != "v1" || m["_enc"] == "" {
+		t.Fatalf("unexpected envelope shape: %s", enc)
 	}
 }

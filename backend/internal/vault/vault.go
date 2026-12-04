@@ -17,88 +17,196 @@ import (
 var (
 	ErrInvalidCiphertext = errors.New("vault: invalid ciphertext")
 	ErrDecryptionFailed  = errors.New("vault: decryption failed")
+	ErrNotEncrypted      = errors.New("vault: value is not an encrypted envelope")
+	ErrUnknownKey        = errors.New("vault: ciphertext key id is not configured")
+	ErrInvalidKeyRing    = errors.New("vault: invalid key ring")
 )
 
-// Vault handles AES-256-GCM encryption and decryption of secrets at rest.
-type Vault struct {
-	key [32]byte
+// LegacyKeyID names the key of envelopes written before key ids existed.
+const LegacyKeyID = "v0"
+
+// Key is one named master secret in a Ring.
+type Key struct {
+	ID     string
+	Secret string
 }
 
-// New creates a new Vault derived from a master secret.
-func New(masterSecret string) *Vault {
-	h := sha256.Sum256([]byte(masterSecret))
-	return &Vault{key: h}
+type keyEntry struct {
+	id  string
+	gcm cipher.AEAD
 }
+
+// Ring encrypts with its primary key and decrypts with any key it holds, so a
+// master secret can be rotated without making existing ciphertext unreadable.
+type Ring struct {
+	primary keyEntry
+	others  []keyEntry
+}
+
+// Vault is the AES-256-GCM encryption service used for secrets at rest.
+type Vault = Ring
+
+func deriveEntry(id, secret string) keyEntry {
+	h := sha256.Sum256([]byte(secret))
+	block, err := aes.NewCipher(h[:])
+	if err != nil {
+		panic("vault: aes key size is fixed at 32 bytes: " + err.Error())
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		panic("vault: gcm over aes block cannot fail: " + err.Error())
+	}
+	return keyEntry{id: id, gcm: gcm}
+}
+
+func newEntry(k Key) (keyEntry, error) {
+	if k.ID == "" {
+		return keyEntry{}, fmt.Errorf("%w: empty key id", ErrInvalidKeyRing)
+	}
+	if k.Secret == "" {
+		return keyEntry{}, fmt.Errorf("%w: key %q has an empty secret", ErrInvalidKeyRing, k.ID)
+	}
+	return deriveEntry(k.ID, k.Secret), nil
+}
+
+// NewRing builds a Ring that writes with primary and can additionally read
+// ciphertext produced by others.
+func NewRing(primary Key, others ...Key) (*Ring, error) {
+	p, err := newEntry(primary)
+	if err != nil {
+		return nil, err
+	}
+	r := &Ring{primary: p}
+	seen := map[string]bool{primary.ID: true}
+	for _, k := range others {
+		if seen[k.ID] {
+			return nil, fmt.Errorf("%w: duplicate key id %q", ErrInvalidKeyRing, k.ID)
+		}
+		seen[k.ID] = true
+		e, err := newEntry(k)
+		if err != nil {
+			return nil, err
+		}
+		r.others = append(r.others, e)
+	}
+	return r, nil
+}
+
+// New creates a single-key Ring under the legacy key id from a master secret.
+func New(masterSecret string) *Vault {
+	return &Ring{primary: deriveEntry(LegacyKeyID, masterSecret)}
+}
+
+// PrimaryID returns the id of the key used for new writes.
+func (r *Ring) PrimaryID() string { return r.primary.id }
 
 type encryptedEnvelope struct {
 	Enc string `json:"_enc"`
+	KID string `json:"kid,omitempty"`
 }
 
-// Encrypt encrypts plaintext using AES-256-GCM and returns a JSON envelope.
-func (v *Vault) Encrypt(plaintext []byte) (json.RawMessage, error) {
-	block, err := aes.NewCipher(v.key[:])
-	if err != nil {
-		return nil, fmt.Errorf("create cipher: %w", err)
+func parseEnvelope(raw json.RawMessage) (encryptedEnvelope, bool) {
+	var env encryptedEnvelope
+	if len(raw) == 0 {
+		return env, false
 	}
-
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("create gcm: %w", err)
+	if err := json.Unmarshal(raw, &env); err != nil || env.Enc == "" {
+		return encryptedEnvelope{}, false
 	}
+	return env, true
+}
 
-	nonce := make([]byte, gcm.NonceSize())
+// KeyID reports which key id an envelope was written under. Envelopes without
+// a kid are legacy (LegacyKeyID). ok is false when raw is not an envelope.
+func KeyID(raw json.RawMessage) (id string, ok bool) {
+	env, isEnv := parseEnvelope(raw)
+	if !isEnv {
+		return "", false
+	}
+	if env.KID == "" {
+		return LegacyKeyID, true
+	}
+	return env.KID, true
+}
+
+// NeedsRotation reports whether raw is an envelope not written under the
+// primary key. Plaintext (non-envelope) values return false.
+func (r *Ring) NeedsRotation(raw json.RawMessage) bool {
+	id, ok := KeyID(raw)
+	return ok && id != r.primary.id
+}
+
+// Encrypt encrypts plaintext with the primary key and returns a JSON envelope.
+func (r *Ring) Encrypt(plaintext []byte) (json.RawMessage, error) {
+	nonce := make([]byte, r.primary.gcm.NonceSize())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, fmt.Errorf("generate nonce: %w", err)
 	}
-
-	// Seal appends ciphertext and tag to nonce
-	sealed := gcm.Seal(nonce, nonce, plaintext, nil)
-	encStr := base64.StdEncoding.EncodeToString(sealed)
-
-	env := encryptedEnvelope{Enc: encStr}
-	return json.Marshal(env)
+	sealed := r.primary.gcm.Seal(nonce, nonce, plaintext, nil)
+	return json.Marshal(encryptedEnvelope{
+		Enc: base64.StdEncoding.EncodeToString(sealed),
+		KID: r.primary.id,
+	})
 }
 
 // Decrypt decrypts an envelope created by Encrypt. If the input is not
 // an encrypted envelope, it returns the raw bytes unmodified for backwards compatibility.
-func (v *Vault) Decrypt(raw json.RawMessage) ([]byte, error) {
-	if len(raw) == 0 {
+func (r *Ring) Decrypt(raw json.RawMessage) ([]byte, error) {
+	if _, ok := parseEnvelope(raw); !ok {
 		return raw, nil
 	}
+	return r.DecryptStrict(raw)
+}
 
-	var env encryptedEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil || env.Enc == "" {
-		// Not an envelope or malformed: return as plain bytes
-		return raw, nil
+// DecryptStrict decrypts an envelope and fails on input that is not one. An
+// envelope naming a key id the ring does not hold is an error; a legacy
+// envelope without a kid is tried against every key in the ring.
+func (r *Ring) DecryptStrict(raw json.RawMessage) ([]byte, error) {
+	env, ok := parseEnvelope(raw)
+	if !ok {
+		return nil, ErrNotEncrypted
 	}
-
 	data, err := base64.StdEncoding.DecodeString(env.Enc)
 	if err != nil {
 		return nil, fmt.Errorf("%w: base64 decode: %v", ErrInvalidCiphertext, err)
 	}
 
-	block, err := aes.NewCipher(v.key[:])
-	if err != nil {
-		return nil, fmt.Errorf("create cipher: %w", err)
+	if env.KID != "" {
+		for _, e := range r.entries() {
+			if e.id == env.KID {
+				return open(e, data)
+			}
+		}
+		return nil, fmt.Errorf("%w: %q", ErrUnknownKey, env.KID)
 	}
 
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("create gcm: %w", err)
+	var lastErr error
+	for _, e := range r.entries() {
+		plain, err := open(e, data)
+		if err == nil {
+			return plain, nil
+		}
+		lastErr = err
 	}
+	return nil, lastErr
+}
 
-	nonceSize := gcm.NonceSize()
-	if len(data) < nonceSize {
+func (r *Ring) entries() []keyEntry {
+	out := make([]keyEntry, 0, 1+len(r.others))
+	out = append(out, r.primary)
+	return append(out, r.others...)
+}
+
+func open(e keyEntry, data []byte) ([]byte, error) {
+	ns := e.gcm.NonceSize()
+	if len(data) < ns {
 		return nil, ErrInvalidCiphertext
 	}
-
-	nonce, ciphertext := data[:nonceSize], data[nonceSize:]
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
+	plain, err := e.gcm.Open(nil, data[:ns], data[ns:], nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrDecryptionFailed, err)
 	}
-
-	return plaintext, nil
+	return plain, nil
 }
 
 // Common token regex patterns for redaction
