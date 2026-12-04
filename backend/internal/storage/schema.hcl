@@ -111,6 +111,73 @@ table "user_provider_keys" {
   }
 }
 
+table "user_budgets" {
+  schema = schema.public
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "daily_tokens" {
+    type = bigint
+    null = true
+  }
+  column "monthly_tokens" {
+    type = bigint
+    null = true
+  }
+  column "daily_micro_usd" {
+    type = bigint
+    null = true
+  }
+  column "monthly_micro_usd" {
+    type = bigint
+    null = true
+  }
+  column "suspended_at" {
+    type = timestamptz
+    null = true
+  }
+  column "suspended_reason" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "updated_by" {
+    type = uuid
+    null = true
+  }
+  column "updated_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.user_id]
+  }
+  foreign_key "user_budgets_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "user_budgets_updated_by_fkey" {
+    columns     = [column.updated_by]
+    ref_columns = [table.users.column.id]
+    on_delete   = SET_NULL
+  }
+  check "user_budgets_daily_tokens_check" {
+    expr = "daily_tokens IS NULL OR daily_tokens >= 0"
+  }
+  check "user_budgets_monthly_tokens_check" {
+    expr = "monthly_tokens IS NULL OR monthly_tokens >= 0"
+  }
+  check "user_budgets_daily_micro_usd_check" {
+    expr = "daily_micro_usd IS NULL OR daily_micro_usd >= 0"
+  }
+  check "user_budgets_monthly_micro_usd_check" {
+    expr = "monthly_micro_usd IS NULL OR monthly_micro_usd >= 0"
+  }
+}
+
 table "oauth_accounts" {
   schema = schema.public
   column "provider" {
