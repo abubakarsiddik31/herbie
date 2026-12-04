@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/abubakarsiddik31/golem-chatbot/internal/config"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/vaultrotate"
 )
 
@@ -120,6 +122,9 @@ func rotateVaultKey(ctx context.Context, run rotateRunner, primaryID string, hav
 	dry, err := run(ctx, vaultrotate.Options{IncludePlaintext: f.includePlaintext})
 	fmt.Fprintf(out, "primary key id: %s\nrows per key id before: %s\n", primaryID, formatCounts(dry.Before))
 	if err != nil {
+		if !havePrevious && errors.Is(err, vault.ErrUnknownKey) {
+			return fmt.Errorf("%w (CREDENTIAL_ENCRYPTION_KEY_PREVIOUS is empty; add the key that wrote these rows)", err)
+		}
 		return err
 	}
 	if dry.SkippedPlaintext > 0 {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/vaultrotate"
 )
 
@@ -168,5 +169,17 @@ func TestFormatCounts(t *testing.T) {
 func TestRunMigrateRejectsArguments(t *testing.T) {
 	if err := runMigrate(context.Background(), []string{"--down"}, io.Discard); err == nil {
 		t.Fatal("migrate must reject arguments")
+	}
+}
+
+func TestRotateHintsAtMissingPreviousKey(t *testing.T) {
+	r := &fakeRunner{rep: legacyReport(), err: vault.ErrUnknownKey}
+	err := rotateVaultKey(context.Background(), r.run, "v1", false, rotateFlags{}, io.Discard)
+	if !errors.Is(err, vault.ErrUnknownKey) || !strings.Contains(err.Error(), "CREDENTIAL_ENCRYPTION_KEY_PREVIOUS") {
+		t.Fatalf("err = %v", err)
+	}
+	err = rotateVaultKey(context.Background(), r.run, "v1", true, rotateFlags{}, io.Discard)
+	if strings.Contains(err.Error(), "CREDENTIAL_ENCRYPTION_KEY_PREVIOUS") {
+		t.Fatalf("hint must only appear when no previous key is configured: %v", err)
 	}
 }
