@@ -22,6 +22,7 @@ func TestDispatch(t *testing.T) {
 		{name: "no args starts server", args: nil},
 		{name: "flags only start server", args: []string{"-h"}},
 		{name: "rotate", args: []string{"rotate-vault-key", "--apply"}, handled: true, rest: []string{"--apply"}},
+		{name: "migrate", args: []string{"migrate"}, handled: true, rest: []string{}},
 		{name: "unknown command", args: []string{"rotate-vault-keys"}, wantErr: "unknown command"},
 	}
 	for _, tc := range cases {
@@ -161,5 +162,11 @@ func TestFormatCounts(t *testing.T) {
 	}
 	if got := formatCounts(map[string]int{"v1": 2, "v0": 1, "gone": 0}); got != "v0=1, v1=2" {
 		t.Fatal(got)
+	}
+}
+
+func TestRunMigrateRejectsArguments(t *testing.T) {
+	if err := runMigrate(context.Background(), []string{"--down"}, io.Discard); err == nil {
+		t.Fatal("migrate must reject arguments")
 	}
 }

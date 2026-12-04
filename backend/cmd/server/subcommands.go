@@ -19,10 +19,11 @@ import (
 type subcommand func(ctx context.Context, args []string, stdout io.Writer) error
 
 var subcommands = map[string]subcommand{
+	"migrate":          runMigrate,
 	"rotate-vault-key": runRotateVaultKey,
 }
 
-const subcommandUsage = "usage: server [rotate-vault-key [--apply] [--include-plaintext]]"
+const subcommandUsage = "usage: server [migrate | rotate-vault-key [--apply] [--include-plaintext]]"
 
 // dispatch decides whether args name an operator subcommand. handled is false
 // when the process should start the HTTP server; an unknown bare word is an
@@ -46,6 +47,26 @@ func runSubcommand(sub subcommand, args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func runMigrate(ctx context.Context, args []string, stdout io.Writer) error {
+	if len(args) > 0 {
+		return fmt.Errorf("migrate takes no arguments, got %q", args[0])
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	pool, err := storage.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer pool.Close()
+	if err := storage.Migrate(ctx, pool); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "migrations applied")
+	return nil
 }
 
 type rotateFlags struct {
