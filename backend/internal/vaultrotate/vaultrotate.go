@@ -188,6 +188,9 @@ func plan(ring *vault.Ring, rows []row, opts Options, rep *Report) ([]update, er
 			rep.After[PlaintextBucket]++
 			continue
 		case isEnvelope && !ring.NeedsRotation(raw):
+			if _, err := ring.DecryptStrict(raw); err != nil {
+				return nil, fmt.Errorf("%s row %s: decrypt: %w", r.table, r.id, err)
+			}
 			rep.After[ring.PrimaryID()]++
 			continue
 		}

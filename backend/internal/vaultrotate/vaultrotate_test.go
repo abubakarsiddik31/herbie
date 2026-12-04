@@ -149,3 +149,18 @@ func TestBucketLabels(t *testing.T) {
 		t.Fatalf("plaintext bucket = %q", got)
 	}
 }
+
+func TestPlanVerifiesRowsAlreadyUnderPrimary(t *testing.T) {
+	wrongSecret := ring(t, vault.Key{ID: "v1", Secret: "not-the-configured-secret"})
+	r := ring(t, vault.Key{ID: "v1", Secret: "configured"})
+	rows := []row{{table: "user_provider_keys", id: "u/openai", data: envelope(t, wrongSecret, "PLAINTEXT-SENTINEL")}}
+
+	rep := newReport()
+	ups, err := plan(r, rows, Options{}, &rep)
+	if !errors.Is(err, vault.ErrDecryptionFailed) || ups != nil {
+		t.Fatalf("a row labelled with the primary id but unreadable must abort: %v", err)
+	}
+	if !strings.Contains(err.Error(), "u/openai") || strings.Contains(err.Error(), "PLAINTEXT-SENTINEL") {
+		t.Fatalf("error = %v", err)
+	}
+}
