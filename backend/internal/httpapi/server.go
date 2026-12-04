@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/abubakarsiddik31/golem-chatbot/internal/auth"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/auth/oauth"
@@ -50,16 +51,22 @@ type ServerDeps struct {
 	ModelCatalog     ModelCatalogStore
 	Titles           TitleGenerator
 	Usage            UsageStore
-	Tools            ToolStore
-	Pending          PendingStore
-	Bots             BotStore
-	BotMemories      BotMemoryStore
-	BotFiles         BotFileStore
-	BotRuns          BotRunStore
-	BotRoutines      BotRoutineStore
-	Agent            *chat.Agent
-	Rates            cost.Table
-	ModelKeys        chat.ProviderKeys
+	// Budgets and Spend enforce per-user caps and suspension; nil Budgets
+	// leaves runs unrestricted (offline unit servers).
+	Budgets BudgetStore
+	Spend   SpendStore
+	// Now overrides the clock the budget windows use (tests).
+	Now         func() time.Time
+	Tools       ToolStore
+	Pending     PendingStore
+	Bots        BotStore
+	BotMemories BotMemoryStore
+	BotFiles    BotFileStore
+	BotRuns     BotRunStore
+	BotRoutines BotRoutineStore
+	Agent       *chat.Agent
+	Rates       cost.Table
+	ModelKeys   chat.ProviderKeys
 	// RagSearch retrieves document chunks and returns the query
 	// embedding's exact usage for metering. Nil = RAG disabled: no
 	// search tool is registered and the documents API answers 503.
@@ -133,6 +140,9 @@ type Server struct {
 	// process; nil in unit servers that build Server directly).
 	authLimiter    *ratelimit.Limiter
 	trustedProxies []netip.Prefix
+	// bud holds the in-process budget reservations and suspension cache;
+	// like runs, it assumes a single server instance.
+	bud budgetRuntime
 }
 
 // NewServer builds the root handler, CORS outermost. Auth endpoints are
@@ -311,7 +321,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.Handle("PATCH /api/admin/models/{id}", requireRole("admin", http.HandlerFunc(s.handleAdminUpsertModel)))
 	authed.Handle("DELETE /api/admin/models/{id}", requireRole("admin", http.HandlerFunc(s.handleAdminDeleteModel)))
 
-	s.mux.Handle("/api/", s.requireAuth(authed))
+	s.mux.Handle("/api/", s.requireAuth(s.requireActive(authed)))
 
 	return s, withCORS(deps.Cfg.FrontendOrigin, logRequests(deps.Log, s.mux))
 }

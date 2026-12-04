@@ -1,12 +1,15 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/abubakarsiddik31/golem"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
@@ -140,6 +143,15 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
 	defer release()
 
 	spec := s.runSpecFor(ctx, conv)
+	// Admission is per model, but the first model is gated before the prompt
+	// row exists so a refused compare leaves no orphan prompt behind.
+	firstSpec := spec
+	firstSpec.Model = req.Models[0]
+	firstRelease, ok := s.admitRun(w, ctx, userID, &firstSpec)
+	if !ok {
+		return
+	}
+	defer func() { firstRelease() }()
 	if n, err := s.deps.Convos.CountMessages(ctx, convID, userID); err == nil && n == 0 {
 		_ = s.deps.Convos.SetHeuristicTitle(ctx, convID, userID, deriveConversationTitle(req.Content))
 	}
@@ -196,38 +208,34 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
 	known := knownRows(path)
 	out := compareResponse{PromptMessageID: promptID}
 	successes := 0
-	for _, modelID := range req.Models {
-		var sources []rag.Scored
-		var sourcesMu sync.Mutex
-		deps := s.buildDeps(userID, convID, projectScope(conv), &sources, &sourcesMu, nil)
+	for i, modelID := range req.Models {
 		runSpec := spec
 		runSpec.Model = modelID
-		outcome, runErr := s.agentFor(ctx, userID).Run(ctx, deps, history, req.Content, parts, discardSink{}, tools, runSpec)
-		if runErr != nil {
-			if ctx.Err() != nil {
-				writeError(w, http.StatusRequestTimeout, "cancelled", "compare cancelled")
-				return
+		release := firstRelease
+		if i == 0 {
+			runSpec = firstSpec
+		} else {
+			var denial *budgetDenial
+			if release, denial = s.admit(ctx, userID, &runSpec); denial != nil {
+				reason := denial.message
+				if denial.status == http.StatusTooManyRequests {
+					reason = "budget reached"
+				}
+				for _, rest := range req.Models[i:] {
+					out.Results = append(out.Results, compareResult{Model: rest, Error: reason})
+				}
+				break
 			}
-			out.Results = append(out.Results, compareResult{Model: modelID, Error: userMessage(runErr)})
-			continue
 		}
-		if len(outcome.Pending) > 0 {
-			out.Results = append(out.Results, compareResult{Model: modelID, Error: "this model needs tool approval; retry it in a normal chat"})
-			continue
+		result, cancelled := s.compareModel(ctx, userID, convID, projectScope(conv), runSpec, history, tools, req.Content, parts, known, promptID, release)
+		if cancelled {
+			writeError(w, http.StatusRequestTimeout, "cancelled", "compare cancelled")
+			return
 		}
-		res, perr := s.persistRunMessages(ctx, userID, convID, modelID, outcome.Messages, outcome.Usage, outcome.Requests, false, known, replayedPrefixLen(outcome.Messages), promptID, sourceJSON(sources))
-		if perr != nil {
-			out.Results = append(out.Results, compareResult{Model: modelID, Error: "could not save the answer"})
-			continue
+		if result.Error == "" {
+			successes++
 		}
-		_ = s.deps.Usage.Add(ctx, usageEventFor(userID, convID, modelID, outcome.Usage, outcome.Requests, s.deps.Rates))
-		cost := s.deps.Rates.ChatCostMicrosFor(modelID, outcome.Usage.InputTokens, outcome.Usage.OutputTokens)
-		successes++
-		out.Results = append(out.Results, compareResult{
-			Model: modelID, MessageID: res.LastAssistantID, Content: outcome.Output,
-			InputTokens: outcome.Usage.InputTokens, OutputTokens: outcome.Usage.OutputTokens,
-			CostUSD: float64(cost) / 1_000_000,
-		})
+		out.Results = append(out.Results, result)
 	}
 	// Leave the prompt as the active leaf; the client explicitly picks a
 	// winner through /activate. Otherwise closing the dialog would silently
@@ -242,4 +250,65 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
 	}
 	s.maybeAutotitle(userID, convID)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// compareModel runs one model of a comparison. release is called once the
+// run's usage has reached the ledger (or the run failed), freeing the
+// budget reservation taken for it.
+func (s *Server) compareModel(ctx context.Context, userID, convID, projectID string, spec chat.RunSpec, history []model.Message, tools []tool.Tool[chat.Deps], content string, parts []model.Part, known map[string]bool, promptID string, release func()) (compareResult, bool) {
+	defer release()
+	var sources []rag.Scored
+	var sourcesMu sync.Mutex
+	deps := s.buildDeps(userID, convID, projectID, &sources, &sourcesMu, nil)
+	outcome, runErr := s.agentFor(ctx, userID).Run(ctx, deps, history, content, parts, discardSink{}, tools, spec)
+	if runErr != nil {
+		s.recordPartialUsage(ctx, userID, convID, spec.Model, runErr)
+		if ctx.Err() != nil {
+			return compareResult{}, true
+		}
+		msg := userMessage(runErr)
+		if budgetCutoff(spec, runErr) {
+			msg = budgetReachedMessage
+		}
+		return compareResult{Model: spec.Model, Error: msg}, false
+	}
+	if len(outcome.Pending) > 0 {
+		s.recordUsage(ctx, userID, convID, spec.Model, outcome)
+		return compareResult{Model: spec.Model, Error: "this model needs tool approval; retry it in a normal chat"}, false
+	}
+	res, perr := s.persistRunMessages(ctx, userID, convID, spec.Model, outcome.Messages, outcome.Usage, outcome.Requests, false, known, replayedPrefixLen(outcome.Messages), promptID, sourceJSON(sources))
+	s.recordUsage(ctx, userID, convID, spec.Model, outcome)
+	if perr != nil {
+		return compareResult{Model: spec.Model, Error: "could not save the answer"}, false
+	}
+	cost := s.deps.Rates.ChatCostMicrosFor(spec.Model, outcome.Usage.InputTokens, outcome.Usage.OutputTokens)
+	return compareResult{
+		Model: spec.Model, MessageID: res.LastAssistantID, Content: outcome.Output,
+		InputTokens: outcome.Usage.InputTokens, OutputTokens: outcome.Usage.OutputTokens,
+		CostUSD: float64(cost) / 1_000_000,
+	}, false
+}
+
+func (s *Server) recordUsage(ctx context.Context, userID, convID, modelID string, outcome chat.Outcome) {
+	if err := s.deps.Usage.Add(ctx, usageEventFor(userID, convID, modelID, outcome.Usage, outcome.Requests, s.deps.Rates)); err != nil {
+		s.deps.Log.Error("record usage", "err", err)
+	}
+}
+
+// recordPartialUsage meters the tokens a failed run consumed before it
+// stopped, from golem's partial evidence, so failures still count.
+func (s *Server) recordPartialUsage(ctx context.Context, userID, convID, modelID string, runErr error) {
+	var runError *golem.RunError
+	if !errors.As(runErr, &runError) || runError.Partial == nil {
+		return
+	}
+	p := runError.Partial
+	if p.Usage.InputTokens == 0 && p.Usage.OutputTokens == 0 {
+		return
+	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := s.deps.Usage.Add(persistCtx, usageEventFor(userID, convID, modelID, p.Usage, p.Requests, s.deps.Rates)); err != nil {
+		s.deps.Log.Error("record partial usage", "err", err)
+	}
 }

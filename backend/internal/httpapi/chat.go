@@ -307,6 +307,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	releaseBudget, ok := s.admitRun(w, ctx, userID, &spec)
+	if !ok {
+		return
+	}
+	defer releaseBudget()
 
 	// Auto-title from the first user message.
 	if n, err := s.deps.Convos.CountMessages(ctx, convID, userID); err == nil && n == 0 {
@@ -1503,11 +1508,14 @@ func (s *Server) persistFailure(ctx context.Context, userID, convID string, spec
 	if clientGone {
 		return // client is gone; quiet stop for user-initiated cancels
 	}
-	stage := "model"
+	stage, message := "model", userMessage(runErr)
 	if runError != nil {
 		stage = string(runError.Stage)
 	}
-	_ = sink.event("error", map[string]string{"stage": stage, "message": userMessage(runErr)})
+	if budgetCutoff(spec, runErr) {
+		stage, message = "budget", budgetReachedMessage
+	}
+	_ = sink.event("error", map[string]string{"stage": stage, "message": message})
 	s.deps.Log.Error("chat run failed", "err", runErr)
 }
 

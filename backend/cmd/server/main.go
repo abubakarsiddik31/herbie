@@ -242,6 +242,7 @@ func main() {
 		titles = chat.NewTitleGenerator(registry, cfg.TitleModel)
 	}
 
+	usageStore := storage.NewUsage(pool)
 	botSrv, handler := httpapi.NewServerWithRunner(httpapi.ServerDeps{
 		Cfg:              cfg,
 		Log:              log,
@@ -260,7 +261,9 @@ func main() {
 		Profiles:         users,
 		Users:            users,
 		Memories:         storage.NewMemories(pool),
-		Usage:            storage.NewUsage(pool),
+		Usage:            usageStore,
+		Spend:            usageStore,
+		Budgets:          storage.NewBudgets(pool),
 		Tools:            storage.NewTools(pool),
 		Pending:          storage.NewPendingCalls(pool),
 		Bots:             storage.NewBots(pool),

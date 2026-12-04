@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
 )
 
@@ -156,6 +157,12 @@ func (s *Server) handleCompactNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	var spec chat.RunSpec
+	releaseBudget, ok := s.admitRun(w, r.Context(), userID, &spec)
+	if !ok {
+		return
+	}
+	defer releaseBudget()
 	if s.deps.Pending != nil {
 		if pending, err := s.deps.Pending.ForConversation(r.Context(), convID, userID); err == nil && len(pending) > 0 {
 			writeError(w, http.StatusConflict, "approval_pending", "resolve pending approvals before compacting")

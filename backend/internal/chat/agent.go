@@ -71,6 +71,17 @@ type Agent struct {
 	env      ToolEnv
 }
 
+// TokenCap is the per-run total-token hard stop (0 = none configured).
+func (a *Agent) TokenCap() int { return a.limit.TotalTokens }
+
+func (a *Agent) usageLimit(spec RunSpec) golem.UsageLimit {
+	limit := a.limit
+	if spec.MaxTotalTokens > 0 && (limit.TotalTokens == 0 || spec.MaxTotalTokens < limit.TotalTokens) {
+		limit.TotalTokens = spec.MaxTotalTokens
+	}
+	return limit
+}
+
 func New(registry *ModelRegistry, usageLimit golem.UsageLimit, env ToolEnv) (*Agent, error) {
 	return &Agent{registry: registry, limit: usageLimit, env: env}, nil
 }
@@ -142,7 +153,7 @@ func (a *Agent) build(spec RunSpec, tools []tool.Tool[Deps]) (*golem.Agent[Deps,
 		golem.WithInstructions[Deps, string](promptFor(spec, tools)),
 		golem.WithHistoryProcessor[Deps, string](golem.TrimHistory(maxHistoryMessages)),
 		golem.WithMaxAttempts[Deps, string](2),
-		golem.WithUsageLimit[Deps, string](a.limit),
+		golem.WithUsageLimit[Deps, string](a.usageLimit(spec)),
 		golem.WithMaxIterations[Deps, string](maxIter),
 		golem.WithToolRetries[Deps, string](2),
 		golem.WithToolTimeout[Deps, string](a.env.HTTPTimeout + 10*time.Second),
