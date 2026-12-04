@@ -148,9 +148,10 @@ func TestAdminEndpointsRBAC(t *testing.T) {
 		Audits []storage.ToolAuditLog `json:"audits"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &auditsResp)
-	// 2 initial + 1 from the role update above
-	if len(auditsResp.Audits) != 3 {
-		t.Fatalf("expected 3 audits, got %d", len(auditsResp.Audits))
+	// 2 seeded + denied list (403) + list users + role update + stats, all
+	// recorded by the privileged-route audit wrapper.
+	if len(auditsResp.Audits) != 6 {
+		t.Fatalf("expected 6 audits, got %d", len(auditsResp.Audits))
 	}
 
 	// 7. Regular user calling /api/tool-audit-logs?all=true should only see their own logs
@@ -165,8 +166,14 @@ func TestAdminEndpointsRBAC(t *testing.T) {
 		Audits []storage.ToolAuditLog `json:"audits"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &userAuditsResp)
-	if len(userAuditsResp.Audits) != 1 || userAuditsResp.Audits[0].UserID != "user-1" {
-		t.Fatalf("expected non-admin to only see own audit, got %+v", userAuditsResp.Audits)
+	// own seeded row plus the denied admin attempt; never the admin's rows
+	if len(userAuditsResp.Audits) != 2 {
+		t.Fatalf("expected non-admin to only see own audits, got %+v", userAuditsResp.Audits)
+	}
+	for _, a := range userAuditsResp.Audits {
+		if a.UserID != "user-1" {
+			t.Fatalf("non-admin saw another user's audit: %+v", a)
+		}
 	}
 
 	// 8. Admin calling /api/tool-audit-logs?all=true should see all audits
@@ -181,7 +188,8 @@ func TestAdminEndpointsRBAC(t *testing.T) {
 		Audits []storage.ToolAuditLog `json:"audits"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &adminAllAuditsResp)
-	if len(adminAllAuditsResp.Audits) != 3 {
+	// the earlier GET /api/admin/audits is itself audited
+	if len(adminAllAuditsResp.Audits) != 7 {
 		t.Fatalf("expected admin to see all audits when all=true, got %d", len(adminAllAuditsResp.Audits))
 	}
 }

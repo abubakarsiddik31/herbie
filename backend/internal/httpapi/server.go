@@ -125,6 +125,9 @@ type Server struct {
 	deps    ServerDeps
 	metrics *telemetry.Metrics
 	mux     *http.ServeMux
+	// auditSpecs records every route registered through privileged, so tests
+	// can pin the audited surface.
+	auditSpecs map[string]auditSpec
 	// runner drains the bot run queue once StartBotRunner boots it; nil
 	// until then, so the cancel/wake/resume plumbing is a no-op. It is an
 	// atomic pointer because StartBotRunner writes it once at boot while
@@ -161,6 +164,9 @@ func NewServerWithRunner(deps ServerDeps) (*Server, http.Handler) {
 
 func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s := &Server{deps: deps, metrics: deps.Metrics, mux: http.NewServeMux(), botAgent: deps.Agent}
+	if deps.Audits != nil {
+		s.deps.Audits = auditRecorder{AuditStore: deps.Audits, log: deps.Log, metrics: s.metrics}
+	}
 	if s.metrics != nil && deps.Usage != nil {
 		s.deps.Usage = meteredUsage{UsageStore: deps.Usage, metrics: s.metrics}
 	}
@@ -187,7 +193,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.mux.HandleFunc("POST /api/auth/refresh", s.handleRefresh)
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	s.mux.HandleFunc("POST /api/auth/forgot-password", s.handleForgotPassword)
-	s.mux.HandleFunc("POST /api/auth/reset-password", s.handleResetPassword)
+	s.privileged(s.mux, "POST /api/auth/reset-password", auditSpec{CallerType: "security", Tool: "password", Action: "reset", SuccessOnly: true}, http.HandlerFunc(s.handleResetPassword))
 	s.mux.HandleFunc("POST /api/auth/verify-email", s.handleVerifyEmail)
 	s.mux.HandleFunc("POST /api/auth/verify-email/resend", s.handleResendVerification)
 	s.mux.HandleFunc("GET /api/auth/providers", s.handleOAuthProviders)
@@ -205,10 +211,10 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/me", s.handleMe)
 	authed.HandleFunc("GET /api/account/sessions", s.handleListSessions)
-	authed.HandleFunc("DELETE /api/account/sessions", s.handleRevokeAllSessions)
-	authed.HandleFunc("DELETE /api/account/sessions/{id}", s.handleRevokeSession)
-	authed.HandleFunc("GET /api/account/export", s.handleExportAccount)
-	authed.HandleFunc("POST /api/account/delete", s.handleDeleteAccount)
+	s.privileged(authed, "DELETE /api/account/sessions", auditSpec{CallerType: "security", Tool: "sessions", Action: "revoke_all"}, http.HandlerFunc(s.handleRevokeAllSessions))
+	s.privileged(authed, "DELETE /api/account/sessions/{id}", auditSpec{CallerType: "security", Tool: "sessions", Action: "revoke", PathValues: []string{"id"}}, http.HandlerFunc(s.handleRevokeSession))
+	s.privileged(authed, "GET /api/account/export", auditSpec{CallerType: "account", Tool: "account", Action: "export"}, http.HandlerFunc(s.handleExportAccount))
+	s.privileged(authed, "POST /api/account/delete", auditSpec{CallerType: "account", Tool: "account", Action: "delete", ActorRemoved: true}, http.HandlerFunc(s.handleDeleteAccount))
 	authed.HandleFunc("GET /api/profile", s.handleGetProfile)
 	authed.HandleFunc("PATCH /api/profile", s.handlePatchProfile)
 	authed.HandleFunc("GET /api/memories", s.handleListMemories)
@@ -229,8 +235,8 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("PUT /api/conversations/{id}/pin", s.handlePinConversation)
 	authed.HandleFunc("PUT /api/conversations/{id}/archive", s.handleArchiveConversation)
 	authed.HandleFunc("GET /api/conversations/{id}/shares", s.handleShareState)
-	authed.HandleFunc("POST /api/conversations/{id}/shares", s.handleShareConversation)
-	authed.HandleFunc("DELETE /api/conversations/{id}/shares", s.handleUnshareConversation)
+	s.privileged(authed, "POST /api/conversations/{id}/shares", auditSpec{CallerType: "share", Tool: "conversation_share", Action: "create", PathValues: []string{"id"}}, http.HandlerFunc(s.handleShareConversation))
+	s.privileged(authed, "DELETE /api/conversations/{id}/shares", auditSpec{CallerType: "share", Tool: "conversation_share", Action: "revoke", PathValues: []string{"id"}}, http.HandlerFunc(s.handleUnshareConversation))
 	authed.HandleFunc("POST /api/conversations/{id}/messages", s.handleSendMessage)
 	authed.HandleFunc("GET /api/conversations/{id}/run", s.handleRunStatus)
 	authed.HandleFunc("POST /api/conversations/{id}/continue", s.handleContinue)
@@ -252,9 +258,9 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("PATCH /api/prompts/{id}", s.handlePatchSavedPrompt)
 	authed.HandleFunc("DELETE /api/prompts/{id}", s.handleDeleteSavedPrompt)
 	authed.HandleFunc("GET /api/tools", s.handleListTools)
-	authed.HandleFunc("POST /api/tools", s.handleCreateTool)
-	authed.HandleFunc("PATCH /api/tools/{id}", s.handlePatchTool)
-	authed.HandleFunc("DELETE /api/tools/{id}", s.handleDeleteTool)
+	s.privileged(authed, "POST /api/tools", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "create", BodyFields: true, ResultID: true}, http.HandlerFunc(s.handleCreateTool))
+	s.privileged(authed, "PATCH /api/tools/{id}", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "update", PathValues: []string{"id"}, BodyFields: true}, http.HandlerFunc(s.handlePatchTool))
+	s.privileged(authed, "DELETE /api/tools/{id}", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "delete", PathValues: []string{"id"}}, http.HandlerFunc(s.handleDeleteTool))
 	authed.HandleFunc("GET /api/usage/summary", s.handleUsageSummary)
 	authed.HandleFunc("POST /api/documents", s.handleUploadDocument)
 	authed.HandleFunc("GET /api/documents", s.handleListDocuments)
@@ -279,11 +285,11 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("GET /api/workflows/{id}/runs", s.handleListWorkflowRuns)
 	authed.HandleFunc("GET /api/workflows/{id}/runs/{runId}", s.handleGetWorkflowRun)
 	authed.HandleFunc("GET /api/workflow-credentials", s.handleListWorkflowCredentials)
-	authed.HandleFunc("POST /api/workflow-credentials", s.handleCreateWorkflowCredential)
-	authed.HandleFunc("DELETE /api/workflow-credentials/{id}", s.handleDeleteWorkflowCredential)
+	s.privileged(authed, "POST /api/workflow-credentials", auditSpec{CallerType: "vault", Tool: "workflow_credential", Action: "create", BodyFields: true, ResultID: true}, http.HandlerFunc(s.handleCreateWorkflowCredential))
+	s.privileged(authed, "DELETE /api/workflow-credentials/{id}", auditSpec{CallerType: "vault", Tool: "workflow_credential", Action: "delete", PathValues: []string{"id"}}, http.HandlerFunc(s.handleDeleteWorkflowCredential))
 	authed.HandleFunc("GET /api/tool-oauth/providers", s.handleToolOAuthProviders)
 	authed.HandleFunc("GET /api/tool-oauth/{provider}/start", s.handleToolOAuthStart)
-	authed.HandleFunc("POST /api/tool-oauth/{provider}/config", s.handleConfigureToolOAuth)
+	s.privileged(authed, "POST /api/tool-oauth/{provider}/config", auditSpec{CallerType: "vault", Tool: "tool_oauth_config", Action: "configure", PathValues: []string{"provider"}, BodyFields: true}, http.HandlerFunc(s.handleConfigureToolOAuth))
 	authed.HandleFunc("POST /api/tool-oauth/{provider}/disconnect", s.handleToolOAuthDisconnect)
 	authed.HandleFunc("GET /api/tool-audit-logs", s.handleListToolAuditLogs)
 	authed.HandleFunc("GET /api/bots", s.handleListBots)
@@ -309,23 +315,24 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("POST /api/mcp/catalog/{appId}/link", s.handleLinkCatalogApp)
 	authed.HandleFunc("POST /api/mcp/catalog/{appId}/unlink", s.handleUnlinkCatalogApp)
 	authed.HandleFunc("GET /api/mcp/servers", s.handleListMCPServers)
-	authed.HandleFunc("POST /api/mcp/servers", s.handleCreateMCPServer)
-	authed.HandleFunc("PUT /api/mcp/servers/{id}", s.handleUpdateMCPServer)
-	authed.HandleFunc("POST /api/mcp/servers/{id}/toggle", s.handleToggleMCPServer)
-	authed.HandleFunc("POST /api/mcp/servers/{id}/unlink-app", s.handleUnlinkAppMCPServer)
-	authed.HandleFunc("DELETE /api/mcp/servers/{id}", s.handleDeleteMCPServer)
-	authed.HandleFunc("POST /api/mcp/servers/test", s.handleTestMCPServer)
+	s.privileged(authed, "POST /api/mcp/servers", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "create", BodyFields: true, ResultID: true}, http.HandlerFunc(s.handleCreateMCPServer))
+	s.privileged(authed, "PUT /api/mcp/servers/{id}", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "update", PathValues: []string{"id"}, BodyFields: true}, http.HandlerFunc(s.handleUpdateMCPServer))
+	s.privileged(authed, "POST /api/mcp/servers/{id}/toggle", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "toggle", PathValues: []string{"id"}}, http.HandlerFunc(s.handleToggleMCPServer))
+	s.privileged(authed, "POST /api/mcp/servers/{id}/unlink-app", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "unlink_app", PathValues: []string{"id"}}, http.HandlerFunc(s.handleUnlinkAppMCPServer))
+	s.privileged(authed, "DELETE /api/mcp/servers/{id}", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "delete", PathValues: []string{"id"}}, http.HandlerFunc(s.handleDeleteMCPServer))
+	s.privileged(authed, "POST /api/mcp/servers/test", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "test", BodyFields: true}, http.HandlerFunc(s.handleTestMCPServer))
 	authed.HandleFunc("POST /api/mcp", s.handleMCPEndpoint)
 
-	// Admin API (RBAC guarded: requires role=admin)
-	authed.Handle("GET /api/admin/users", requireRole("admin", http.HandlerFunc(s.handleAdminListUsers)))
-	authed.Handle("PATCH /api/admin/users/{id}/role", requireRole("admin", http.HandlerFunc(s.handleAdminUpdateUserRole)))
-	authed.Handle("GET /api/admin/audits", requireRole("admin", http.HandlerFunc(s.handleAdminListAudits)))
-	authed.Handle("GET /api/admin/stats", requireRole("admin", http.HandlerFunc(s.handleAdminStats)))
-	authed.Handle("GET /api/admin/models", requireRole("admin", http.HandlerFunc(s.handleAdminListModels)))
-	authed.Handle("POST /api/admin/models", requireRole("admin", http.HandlerFunc(s.handleAdminUpsertModel)))
-	authed.Handle("PATCH /api/admin/models/{id}", requireRole("admin", http.HandlerFunc(s.handleAdminUpsertModel)))
-	authed.Handle("DELETE /api/admin/models/{id}", requireRole("admin", http.HandlerFunc(s.handleAdminDeleteModel)))
+	// Admin API: audited, and RBAC-guarded inside the audit wrapper so a
+	// refusal is recorded as denied.
+	s.privileged(authed, "GET /api/admin/users", auditSpec{CallerType: "admin", Tool: "users", Action: "list", Role: "admin"}, http.HandlerFunc(s.handleAdminListUsers))
+	s.privileged(authed, "PATCH /api/admin/users/{id}/role", auditSpec{CallerType: "admin", Tool: "rbac", Action: "update_role", Role: "admin", Summary: roleUpdateSummary}, http.HandlerFunc(s.handleAdminUpdateUserRole))
+	s.privileged(authed, "GET /api/admin/audits", auditSpec{CallerType: "admin", Tool: "audits", Action: "list", Role: "admin"}, http.HandlerFunc(s.handleAdminListAudits))
+	s.privileged(authed, "GET /api/admin/stats", auditSpec{CallerType: "admin", Tool: "stats", Action: "view", Role: "admin"}, http.HandlerFunc(s.handleAdminStats))
+	s.privileged(authed, "GET /api/admin/models", auditSpec{CallerType: "admin", Tool: "models", Action: "list", Role: "admin"}, http.HandlerFunc(s.handleAdminListModels))
+	s.privileged(authed, "POST /api/admin/models", auditSpec{CallerType: "admin", Tool: "models", Action: "create", Role: "admin", BodyFields: true, ResultID: true}, http.HandlerFunc(s.handleAdminUpsertModel))
+	s.privileged(authed, "PATCH /api/admin/models/{id}", auditSpec{CallerType: "admin", Tool: "models", Action: "update", Role: "admin", PathValues: []string{"id"}, BodyFields: true}, http.HandlerFunc(s.handleAdminUpsertModel))
+	s.privileged(authed, "DELETE /api/admin/models/{id}", auditSpec{CallerType: "admin", Tool: "models", Action: "delete", Role: "admin", PathValues: []string{"id"}}, http.HandlerFunc(s.handleAdminDeleteModel))
 
 	s.mux.Handle("/api/", s.requireAuth(authed))
 
