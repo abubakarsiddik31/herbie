@@ -192,6 +192,15 @@ scripts/smoke.sh
 
 ---
 
+## Backups & Operations
+
+`scripts/backup.sh` and `scripts/restore.sh` back up and restore Postgres (and MinIO), and CI
+proves the round trip with `scripts/restore-drill.sh`. The vault key rotation procedure
+(`server rotate-vault-key`), `JWT_SECRET` rotation and the migration rollback policy are in
+[docs/operations.md](docs/operations.md).
+
+---
+
 ## Project Structure
 
 ```text
