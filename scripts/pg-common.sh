@@ -65,6 +65,13 @@ sha256_of() {
 sha256_verify() {
   local dir=$1 lines
   lines=$(grep '^sha256 ' "$dir/MANIFEST" | sed 's/^sha256 //') || die "MANIFEST has no checksums"
+  printf '%s\n' "$lines" | grep -Eq '  db\.dump$' || die "MANIFEST has no checksum for db.dump"
+  if [ -d "$dir/minio" ]; then
+    local f
+    while IFS= read -r f; do
+      printf '%s\n' "$lines" | sed 's/^[^ ]*  //' | grep -Fxq -- "${f#"$dir"/}" || die "file not listed in MANIFEST: ${f#"$dir"/}"
+    done < <(find "$dir/minio" -type f)
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
     (cd "$dir" && printf '%s\n' "$lines" | sha256sum -c --quiet -)
   else

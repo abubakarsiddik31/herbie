@@ -101,6 +101,9 @@ if [ "$(manifest_value minio)" = "included" ] && [ "$skip_minio" -eq 0 ]; then
   mc_setup
   echo "restoring MinIO objects into bucket $bucket..."
   mcrun "$backup/minio" mb --ignore-existing "local/$bucket"
+  if [ "$force" -ne 1 ] && [ -n "$(mcrun "$backup/minio" ls "local/$bucket")" ]; then
+    die "MinIO bucket \"$bucket\" is not empty; restore into an empty bucket, or pass --force-wipe to overwrite"
+  fi
   if [ "$force" -eq 1 ]; then
     mcrun "$backup/minio" mirror --preserve --overwrite @DIR@ "local/$bucket"
   else
