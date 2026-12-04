@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -328,6 +329,15 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 		return
 	}
 	spec := s.runSpecFor(parent, conv)
+	// Admission precedes the prompt row so a refused run leaves no orphan
+	// task behind. The hold covers one Run or RunDeferred and is freed once
+	// its usage is in the ledger; a run parked on approvals holds nothing.
+	release, denial := s.admit(parent, run.UserID, &spec)
+	if denial != nil {
+		fail(botDenialMessage(denial))
+		return
+	}
+	defer func() { release() }()
 	// A bot-scoped run threads its live bot through so the workspace file
 	// tools register and chat.Deps carries the bot identity (plain
 	// conversations pass nil).
@@ -420,6 +430,7 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 	for {
 		if err != nil {
 			r.settleFailure(settle, parent, run, spec, startParentID, deferred, resumeSkip, err, totalIn, totalOut, totalReqs, cost())
+			release()
 			return
 		}
 		if outcome.UsedModel != "" {
@@ -442,6 +453,7 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 				outcome.Usage, outcome.Requests, s.deps.Rates)); uerr != nil {
 				s.deps.Log.Error("record bot usage", "err", uerr, "run_id", run.ID)
 			}
+			release()
 			_ = s.deps.Convos.Touch(settle, run.ConversationID)
 			totalIn += outcome.Usage.InputTokens
 			totalOut += outcome.Usage.OutputTokens
@@ -473,6 +485,7 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 			outcome.Usage, outcome.Requests, s.deps.Rates)); uerr != nil {
 			s.deps.Log.Error("record bot usage", "err", uerr, "run_id", run.ID)
 		}
+		release()
 		calls := make([]storage.PendingToolCall, 0, len(outcome.Pending))
 		for _, p := range outcome.Pending {
 			callID := p.CallID
@@ -591,6 +604,17 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 		}
 		deferred = true
 		resumeSkip = pausedKnownRows(resumeRows)
+		// The budget is re-checked on every resume: the parked wait may have
+		// outlasted a window or an admin action.
+		spec.MaxTotalTokens, spec.BudgetLimited = 0, false
+		var resumeDenial *budgetDenial
+		if release, resumeDenial = s.admit(runCtx, run.UserID, &spec); resumeDenial != nil {
+			release = noRelease
+			if parent.Err() == nil {
+				_ = s.deps.BotRuns.SetFinished(settle, run.ID, "failed", totalIn, totalOut, totalReqs, cost(), botDenialMessage(resumeDenial))
+			}
+			return
+		}
 		outcome, err = s.botAgent.RunDeferred(runCtx, deps, resumeHistory,
 			golem.DeferredResults{Approvals: resolutions}, sink, tools, spec)
 	}
@@ -609,6 +633,9 @@ func (r *botRunner) settleFailure(settle, parent context.Context, run *storage.B
 	s := r.s
 	s.persistBotFailure(settle, run.UserID, run.ConversationID, spec, startParentID, deferred, skip, runErr)
 	status, msg := "failed", runErr.Error()
+	if budgetCutoff(spec, runErr) {
+		msg = "budget_exceeded"
+	}
 	if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
 		status, msg = "cancelled", ""
 	}
@@ -638,4 +665,13 @@ func (s *Server) persistBotFailure(ctx context.Context, userID, convID string, s
 		}
 	}
 	_ = s.deps.Convos.Touch(ctx, convID)
+}
+
+// botDenialMessage is the failure text stored on a run that admission
+// refused: the machine-readable code for budget and suspension refusals.
+func botDenialMessage(d *budgetDenial) string {
+	if d.status == http.StatusInternalServerError {
+		return d.message
+	}
+	return d.code
 }

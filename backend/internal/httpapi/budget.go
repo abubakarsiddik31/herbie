@@ -273,30 +273,42 @@ func breachAmount(m budget.Metric, v int64) any {
 	return v
 }
 
-// budgetBlocked reports whether best-effort background spend (auto-titles,
-// semantic search) should be skipped: the account is suspended or a cap is
-// already reached. Errors read as not blocked; these paths degrade, they
-// never gate.
-func (s *Server) budgetBlocked(ctx context.Context, userID string) bool {
+// budgetDenialFor is a cheap, reservation-free check: it refuses a suspended
+// account or one whose cap is already reached. Lookup failures read as open;
+// callers that must fail closed use admit.
+func (s *Server) budgetDenialFor(ctx context.Context, userID string) *budgetDenial {
 	if !s.budgetsEnabled() {
-		return false
+		return nil
 	}
 	row, err := s.budgetRow(ctx, userID)
 	if err != nil {
-		return false
+		return nil
 	}
 	if row.Suspended() {
-		return true
+		return suspendedDenial(row)
 	}
 	limits := budget.Resolve(overridesOf(row.Limits), s.defaultLimits())
 	if limits.Unlimited() || s.deps.Spend == nil {
-		return false
+		return nil
 	}
-	spend, _, err := s.spendNow(ctx, userID)
+	spend, now, err := s.spendNow(ctx, userID)
 	if err != nil {
-		return false
+		return nil
 	}
-	return budget.Evaluate(limits, spend, 0).State == budget.StateExceeded
+	if st := budget.Evaluate(limits, spend, 0); st.State == budget.StateExceeded {
+		return &budgetDenial{
+			status: http.StatusTooManyRequests, code: "budget_exceeded", message: budgetReachedMessage,
+			breach: st.Breach, resetsAt: budget.ResetsAt(now, st.Breach.Window),
+		}
+	}
+	return nil
+}
+
+// budgetBlocked reports whether best-effort background spend (auto-titles,
+// semantic search) should be skipped: the account is suspended or a cap is
+// already reached. These paths degrade; they never gate.
+func (s *Server) budgetBlocked(ctx context.Context, userID string) bool {
+	return s.budgetDenialFor(ctx, userID) != nil
 }
 
 // suspended reports whether the account is administratively suspended.
