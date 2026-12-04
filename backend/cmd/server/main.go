@@ -25,7 +25,6 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mailer"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
-	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/weaviate"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 )
@@ -49,6 +48,15 @@ func main() {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		log.Error("migrate", "err", err)
 		os.Exit(1)
+	}
+
+	vaultRing, err := cfg.VaultRing()
+	if err != nil {
+		log.Error("vault", "err", err)
+		os.Exit(1)
+	}
+	if cfg.CredentialKeyFromJWT {
+		log.Warn("CREDENTIAL_ENCRYPTION_KEY is unset: the credentials vault key is derived from JWT_SECRET, so rotating JWT_SECRET would make stored credentials unreadable; set CREDENTIAL_ENCRYPTION_KEY explicitly")
 	}
 
 	modelCatalog := storage.NewModelCatalog(pool)
@@ -262,7 +270,7 @@ func main() {
 		Workflows:        storage.NewWorkflows(pool),
 		MCPServers:       storage.NewMCPServers(pool),
 		Audits:           storage.NewAudits(pool),
-		Vault:            vault.New(cfg.CredentialEncryptionKey),
+		Vault:            vaultRing,
 		Vectors:          vectors,
 		Objects:          objects,
 		Account:          storage.NewAccounts(pool),
