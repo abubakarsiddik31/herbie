@@ -88,6 +88,8 @@ type ServerDeps struct {
 	// Metrics records operational metrics; nil disables them. /metrics is
 	// served only when Cfg.MetricsEnabled is also set.
 	Metrics *telemetry.Metrics
+	// Tracing records HTTP server spans; nil or disabled records nothing.
+	Tracing *telemetry.Tracing
 	// SemanticEmbedder reranks message-search hits by embedding similarity.
 	// Nil = semantic search is reported unavailable and FTS is used.
 	SemanticEmbedder MessageEmbedder

@@ -16,6 +16,9 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/auth"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/auth/authtest"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/config"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 type syncBuffer struct {
@@ -291,4 +294,44 @@ func TestSSEFlushesThroughInstrumentedWriter(t *testing.T) {
 	}
 	close(release)
 	_, _ = io.Copy(io.Discard, resp.Body)
+}
+
+func TestHTTPServerSpanJoinsInboundTrace(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tracing := telemetry.NewTracingForProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	_, h, _, _ := newObservedServer(t, func(d *ServerDeps) { d.Tracing = tracing })
+
+	req := httptest.NewRequest(http.MethodGet, "/api/conversations/some-secret-id", nil)
+	req.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	req.Header.Set("X-Request-ID", "trace-req-0001")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	ended := rec.Ended()
+	if len(ended) != 1 {
+		t.Fatalf("spans = %d", len(ended))
+	}
+	s := ended[0]
+	if s.Parent().TraceID().String() != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Fatalf("trace not propagated: parent=%v", s.Parent())
+	}
+	if s.Name() != "GET /api/conversations/{id}" {
+		t.Fatalf("span name = %q", s.Name())
+	}
+	for _, a := range s.Attributes() {
+		if string(a.Key) == "herbie.request_id" && a.Value.AsString() != "trace-req-0001" {
+			t.Fatalf("request id attr = %v", a.Value)
+		}
+		if strings.Contains(a.Value.Emit(), "some-secret-id") {
+			t.Fatalf("raw id on span attribute %s", a.Key)
+		}
+	}
+}
+
+func TestHTTPWithoutTracingAddsNoSpans(t *testing.T) {
+	_, h, _, _ := newObservedServer(t, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("healthz = %d", rec.Code)
+	}
 }

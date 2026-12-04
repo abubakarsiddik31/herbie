@@ -32,6 +32,9 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 )
 
+// version is stamped into trace resources; override with -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	sub, rest, handled, err := dispatch(os.Args[1:])
 	if err != nil {
@@ -111,6 +114,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	tracing, err := telemetry.Setup(ctx, cfg.TracingEnabled, version, log)
+	if err != nil {
+		log.Warn("tracing disabled: setup failed", "err", err)
+		tracing, _ = telemetry.Setup(ctx, false, version, log)
+	}
+	if tracing.Enabled() {
+		log.Info("tracing enabled")
+	}
+	defer func() { _ = tracing.Shutdown(context.Background()) }()
+
 	modelKeys := chat.ProviderKeys{
 		Gemini: cfg.GeminiAPIKey, GeminiBaseURL: cfg.GeminiBaseURL,
 		OpenAI: cfg.OpenAIAPIKey, OpenAIBaseURL: cfg.OpenAIBaseURL,
@@ -126,6 +139,9 @@ func main() {
 	if err != nil {
 		log.Error("agent", "err", err)
 		os.Exit(1)
+	}
+	if t := tracing.Agent(); t != nil {
+		agent = agent.WithTracer(t)
 	}
 
 	// The RAG stack boots only when explicitly enabled: embedder, vector
@@ -306,6 +322,7 @@ func main() {
 		Account:          storage.NewAccounts(pool),
 		Ready:            readyChecker,
 		Metrics:          metrics,
+		Tracing:          tracing,
 		SemanticEmbedder: semanticEmbedder,
 	})
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: handler, ReadHeaderTimeout: 10 * time.Second}

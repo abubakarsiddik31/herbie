@@ -105,37 +105,41 @@ func (s *Server) instrument(next http.Handler) http.Handler {
 		s.metrics.RequestStarted()
 		defer s.metrics.RequestEnded()
 		id := reqid.From(r.Context())
+		ctx, span := s.deps.Tracing.StartServer(r.Context(), r)
 		st := &reqState{}
-		r = r.WithContext(context.WithValue(r.Context(), stateKey, st))
+		r = r.WithContext(context.WithValue(ctx, stateKey, st))
 		sw := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK, requestID: id}
 
-		next.ServeHTTP(sw, r)
+		defer func() {
+			route := routeLabel(st, r.Pattern)
+			s.metrics.RequestFinished(route, sw.status, time.Since(start))
+			span.End(route, sw.status, id, sw.errCode)
+			_, userID := st.snapshot()
+			attrs := []any{
+				"request_id", id,
+				"method", r.Method,
+				"route", route,
+				"path", loggablePath(r.URL.Path, route),
+				"status", sw.status,
+				"dur", time.Since(start).String(),
+			}
+			if userID != "" {
+				attrs = append(attrs, "user_id", userID)
+			}
+			if sw.errCode != "" {
+				attrs = append(attrs, "err_code", sw.errCode)
+			}
+			switch {
+			case sw.status >= 500:
+				log.Error("request", attrs...)
+			case quietPath(r.URL.Path):
+				log.Debug("request", attrs...)
+			default:
+				log.Info("request", attrs...)
+			}
+		}()
 
-		route := routeLabel(st, r.Pattern)
-		s.metrics.RequestFinished(route, sw.status, time.Since(start))
-		_, userID := st.snapshot()
-		attrs := []any{
-			"request_id", id,
-			"method", r.Method,
-			"route", route,
-			"path", loggablePath(r.URL.Path, route),
-			"status", sw.status,
-			"dur", time.Since(start).String(),
-		}
-		if userID != "" {
-			attrs = append(attrs, "user_id", userID)
-		}
-		if sw.errCode != "" {
-			attrs = append(attrs, "err_code", sw.errCode)
-		}
-		switch {
-		case sw.status >= 500:
-			log.Error("request", attrs...)
-		case quietPath(r.URL.Path):
-			log.Debug("request", attrs...)
-		default:
-			log.Info("request", attrs...)
-		}
+		next.ServeHTTP(sw, r)
 	})
 }
 

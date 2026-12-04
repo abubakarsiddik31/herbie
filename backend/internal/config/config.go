@@ -56,6 +56,10 @@ type Config struct {
 	// MetricsToken, when set, is required as a bearer token.
 	MetricsEnabled bool
 	MetricsToken   string
+	// TracingEnabled turns on OTLP trace export. It is derived from the
+	// standard OTEL_EXPORTER_OTLP_(TRACES_)ENDPOINT variables; the exporter
+	// reads endpoint and headers itself, so they are never held in Config.
+	TracingEnabled bool
 	SMTP           SMTPConfig
 	// AllowUserProviderKeys lets users store their own provider keys, which
 	// override the server keys for their runs.
@@ -421,6 +425,8 @@ func Load() (Config, error) {
 		ReadyCheckTimeout:         readyTimeout,
 		MetricsEnabled:            envBool("METRICS_ENABLED", false),
 		MetricsToken:              os.Getenv("METRICS_TOKEN"),
+		TracingEnabled: os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" ||
+			os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != "",
 		SMTP: SMTPConfig{
 			Host:           os.Getenv("SMTP_HOST"),
 			Port:           smtpPort,
