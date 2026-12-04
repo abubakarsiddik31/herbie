@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -316,5 +317,76 @@ func TestSemanticSearchFlag(t *testing.T) {
 	cfg, err := Load()
 	if err != nil || !cfg.SemanticSearchEnabled {
 		t.Fatalf("enabled semantic search = %v %v", cfg.SemanticSearchEnabled, err)
+	}
+}
+
+func baseVaultEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("DATABASE_URL", "postgres://localhost/gc")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("GEMINI_API_KEY", "k")
+	t.Setenv("CREDENTIAL_ENCRYPTION_KEY", "")
+	t.Setenv("CREDENTIAL_ENCRYPTION_KEY_ID", "")
+	t.Setenv("CREDENTIAL_ENCRYPTION_KEY_PREVIOUS", "")
+}
+
+func TestLoadVaultKeyDefaultsFallBackToJWT(t *testing.T) {
+	baseVaultEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.CredentialKeyFromJWT || cfg.CredentialEncryptionKey != cfg.JWTSecret {
+		t.Fatalf("expected JWT fallback, got %+v", cfg)
+	}
+	if cfg.CredentialEncryptionKeyID != "v0" || len(cfg.CredentialEncryptionKeyPrevious) != 0 {
+		t.Fatalf("unexpected defaults: id=%q previous=%d", cfg.CredentialEncryptionKeyID, len(cfg.CredentialEncryptionKeyPrevious))
+	}
+}
+
+func TestLoadVaultKeyExplicitAndPrevious(t *testing.T) {
+	baseVaultEnv(t)
+	t.Setenv("CREDENTIAL_ENCRYPTION_KEY", "explicit-vault-secret")
+	t.Setenv("CREDENTIAL_ENCRYPTION_KEY_ID", "v2")
+	t.Setenv("CREDENTIAL_ENCRYPTION_KEY_PREVIOUS", "v1:secret:with:colons, v0:old-secret ,")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.CredentialKeyFromJWT {
+		t.Fatal("explicit key must not be flagged as JWT fallback")
+	}
+	if cfg.CredentialEncryptionKeyID != "v2" {
+		t.Fatalf("id = %q", cfg.CredentialEncryptionKeyID)
+	}
+	prev := cfg.CredentialEncryptionKeyPrevious
+	if len(prev) != 2 || prev[0].ID != "v1" || prev[0].Secret != "secret:with:colons" || prev[1].ID != "v0" || prev[1].Secret != "old-secret" {
+		t.Fatalf("previous = %+v", prev)
+	}
+	if _, err := cfg.VaultRing(); err != nil {
+		t.Fatalf("VaultRing: %v", err)
+	}
+}
+
+func TestLoadVaultKeyRejectsBadPrevious(t *testing.T) {
+	for _, bad := range []string{"no-colon-zq81", ":zq81secret", "id:"} {
+		baseVaultEnv(t)
+		t.Setenv("CREDENTIAL_ENCRYPTION_KEY_PREVIOUS", bad)
+		_, err := Load()
+		if err == nil {
+			t.Fatalf("%q: expected error", bad)
+		}
+		if strings.Contains(err.Error(), "zq81") {
+			t.Fatalf("error must not echo key material: %v", err)
+		}
+	}
+}
+
+func TestLoadVaultKeyRejectsDuplicateID(t *testing.T) {
+	baseVaultEnv(t)
+	t.Setenv("CREDENTIAL_ENCRYPTION_KEY_ID", "v1")
+	t.Setenv("CREDENTIAL_ENCRYPTION_KEY_PREVIOUS", "v1:other")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected duplicate key id error")
 	}
 }

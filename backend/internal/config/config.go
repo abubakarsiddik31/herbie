@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 )
 
@@ -96,7 +97,18 @@ type Config struct {
 	ToolOAuth ToolOAuthConfig
 
 	// CredentialEncryptionKey is the AES-256 master key for credentials vault.
+	// It falls back to JWT_SECRET when CREDENTIAL_ENCRYPTION_KEY is unset;
+	// CredentialKeyFromJWT records that fallback so startup can warn.
 	CredentialEncryptionKey string
+	CredentialKeyFromJWT    bool
+
+	// CredentialEncryptionKeyID names the primary vault key written into
+	// every new envelope. Envelopes without a key id are legacy "v0".
+	CredentialEncryptionKeyID string
+
+	// CredentialEncryptionKeyPrevious are former vault keys kept readable
+	// during a rotation window. They are never used for writes.
+	CredentialEncryptionKeyPrevious []vault.Key
 
 	// WebSearch configures live web search (Tavily or Brave). When an API key
 	// is provided, the built-in web_search tool is registered.
@@ -178,6 +190,10 @@ func Load() (Config, error) {
 			loadDotenv(path)
 			break
 		}
+	}
+	previousKeys, prevErr := parsePreviousKeys(os.Getenv("CREDENTIAL_ENCRYPTION_KEY_PREVIOUS"))
+	if prevErr != nil {
+		return Config{}, prevErr
 	}
 	inputRate, err := envFloat("CHAT_INPUT_USD_PER_MTOK", 0.30)
 	if err != nil {
@@ -427,7 +443,10 @@ func Load() (Config, error) {
 			CalendarBaseURL: env("GOOGLE_CALENDAR_BASE_URL", "https://www.googleapis.com"),
 		},
 
-		CredentialEncryptionKey: env("CREDENTIAL_ENCRYPTION_KEY", os.Getenv("JWT_SECRET")),
+		CredentialEncryptionKey:         env("CREDENTIAL_ENCRYPTION_KEY", os.Getenv("JWT_SECRET")),
+		CredentialKeyFromJWT:            os.Getenv("CREDENTIAL_ENCRYPTION_KEY") == "",
+		CredentialEncryptionKeyID:       env("CREDENTIAL_ENCRYPTION_KEY_ID", vault.LegacyKeyID),
+		CredentialEncryptionKeyPrevious: previousKeys,
 
 		WebSearch: websearch.Config{
 			Provider: wsProvider,
@@ -484,6 +503,9 @@ func Load() (Config, error) {
 		},
 	}
 	var errs []error
+	if err := validateKeyring(cfg); err != nil {
+		errs = append(errs, err)
+	}
 	if cfg.AppURL == "" {
 		cfg.AppURL = cfg.FrontendOrigin
 	}
@@ -503,6 +525,47 @@ func Load() (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// parsePreviousKeys parses "id:secret,id:secret". Errors never echo secrets.
+func parsePreviousKeys(raw string) ([]vault.Key, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var keys []vault.Key
+	for i, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		id, secret, ok := strings.Cut(part, ":")
+		id = strings.TrimSpace(id)
+		if !ok || id == "" || secret == "" {
+			return nil, fmt.Errorf("CREDENTIAL_ENCRYPTION_KEY_PREVIOUS entry %d must be id:secret", i+1)
+		}
+		keys = append(keys, vault.Key{ID: id, Secret: secret})
+	}
+	return keys, nil
+}
+
+func validateKeyring(cfg Config) error {
+	if cfg.CredentialEncryptionKey == "" {
+		return nil
+	}
+	if _, err := cfg.VaultRing(); err != nil {
+		return fmt.Errorf("credential encryption keys: %w", err)
+	}
+	return nil
+}
+
+// VaultRing builds the credentials vault key ring: the primary key writes and
+// every previous key is readable.
+func (c Config) VaultRing() (*vault.Ring, error) {
+	return vault.NewRing(
+		vault.Key{ID: c.CredentialEncryptionKeyID, Secret: c.CredentialEncryptionKey},
+		c.CredentialEncryptionKeyPrevious...,
+	)
 }
 
 func env(key, def string) string {

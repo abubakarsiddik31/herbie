@@ -43,8 +43,8 @@ check() { # $1 query, $2 expected doc
   OUT="$(send_message "$CONV" "$1" || true)"
   FIRST="$(echo "$OUT" | grep '^data:' | grep -o '"title":"[^"]*"' | head -1)"
   echo "query=$1 first_source=$FIRST"
-  echo "$FIRST" | grep -q "$2" || { echo "FAIL: top source, want $2"; exit 1; }
-  echo "$OUT" | grep -o '\[[0-9][0-9, ]*\]' | head -1 | grep -q . || { echo "FAIL: answer carries no bracket citation"; exit 1; }
+  grep -q "$2" <<<"$FIRST" || { echo "FAIL: top source, want $2"; exit 1; }
+  [ -n "$(echo "$OUT" | grep -o '\[[0-9][0-9, ]*\]' | head -1)" ] || { echo "FAIL: answer carries no bracket citation"; exit 1; }
 }
 check "What is the canary word for cats?" "cats.md"
 check "What is the canary word for dogs?" "dogs.md"

@@ -8,6 +8,8 @@ dist/
 docs/*
 !docs/assets/
 !docs/design-system.md
+!docs/operations.md
 
 .mimosa/
 .zcode/
+backups/
