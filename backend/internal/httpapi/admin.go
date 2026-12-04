@@ -18,10 +18,13 @@ type UserAdminStore interface {
 }
 
 type adminUserDTO struct {
-	ID        string `json:"id"`
-	Email     string `json:"email"`
-	Role      string `json:"role"`
-	CreatedAt string `json:"createdAt"`
+	ID              string         `json:"id"`
+	Email           string         `json:"email"`
+	Role            string         `json:"role"`
+	CreatedAt       string         `json:"createdAt"`
+	Suspended       bool           `json:"suspended"`
+	SuspendedReason string         `json:"suspendedReason"`
+	Budget          adminBudgetDTO `json:"budget"`
 }
 
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
@@ -34,6 +37,11 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not list users")
 		return
 	}
+	blocks, err := s.adminBudgetBlocks(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not load budgets")
+		return
+	}
 	out := make([]adminUserDTO, len(users))
 	for i, u := range users {
 		created := ""
@@ -44,11 +52,15 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
 		if role == "" {
 			role = "user"
 		}
+		block := s.adminBudgetBlockFor(u.ID, blocks)
 		out[i] = adminUserDTO{
-			ID:        u.ID,
-			Email:     u.Email,
-			Role:      role,
-			CreatedAt: created,
+			ID:              u.ID,
+			Email:           u.Email,
+			Role:            role,
+			CreatedAt:       created,
+			Suspended:       block.Suspended,
+			SuspendedReason: block.SuspendedReason,
+			Budget:          block.Budget,
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
