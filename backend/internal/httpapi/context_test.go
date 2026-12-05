@@ -31,7 +31,7 @@ func TestContextBreakdownExact(t *testing.T) {
 		}), nil
 	})
 	history := []model.Message{{Role: model.RoleUser, Content: "hello"}}
-	bd := srv.contextBreakdown(context.Background(), "u-1",
+	bd := srv.contextBreakdown(context.Background(), "u-1", "",
 		chat.RunSpec{Model: "gemini-3.5-flash", SystemPrompt: "system"},
 		history, "next", nil, nil)
 	if !bd.Exact || bd.TotalTokens != 1234 {
@@ -54,7 +54,7 @@ func TestContextBreakdownTrimsHistoryLikeTheRun(t *testing.T) {
 	for i := range history {
 		history[i] = model.Message{Role: model.RoleUser, Content: "hello"}
 	}
-	bd := srv.contextBreakdown(context.Background(), "u-1",
+	bd := srv.contextBreakdown(context.Background(), "u-1", "",
 		chat.RunSpec{Model: "gemini-3.5-flash", SystemPrompt: "system"},
 		history, "next", nil, nil)
 	if !bd.Exact {
@@ -73,7 +73,7 @@ func TestContextBreakdownCountsAttachmentsOnce(t *testing.T) {
 		Role: model.RoleUser, Content: "hello",
 		Parts: []model.Part{model.ImageData("image/png", make([]byte, 1<<20))},
 	}}
-	bd := srv.contextBreakdown(context.Background(), "u-1",
+	bd := srv.contextBreakdown(context.Background(), "u-1", "",
 		chat.RunSpec{Model: "gemini-3.5-flash", SystemPrompt: "system"},
 		history, "next", nil, nil)
 	if bd.AttachmentTokens != 1000 {
@@ -89,7 +89,7 @@ func TestContextBreakdownFallsBackToEstimate(t *testing.T) {
 		return nil, chat.ErrNoTokenCounter
 	})
 	history := []model.Message{{Role: model.RoleUser, Content: "hello"}}
-	bd := srv.contextBreakdown(context.Background(), "u-1",
+	bd := srv.contextBreakdown(context.Background(), "u-1", "",
 		chat.RunSpec{Model: "gemini-3.5-flash", SystemPrompt: "system"},
 		history, "next", nil, nil)
 	if bd.Exact {

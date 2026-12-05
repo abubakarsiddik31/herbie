@@ -283,6 +283,10 @@ func main() {
 	if cfg.TitleModel != "" {
 		titles = chat.NewTitleGenerator(registry, cfg.TitleModel)
 	}
+	var memoryCapture httpapi.MemoryExtractor
+	if cfg.MemoryCaptureModel != "" {
+		memoryCapture = chat.NewMemoryExtractor(registry, cfg.MemoryCaptureModel)
+	}
 
 	usageStore := storage.NewUsage(pool)
 
@@ -320,6 +324,7 @@ func main() {
 		ProviderSettings: storage.NewProviderSettings(pool),
 		AppSettings:      storage.NewAppSettings(pool),
 		Titles:           titles,
+		MemoryCapture:    memoryCapture,
 		Shares:           storage.NewShares(pool),
 		Profiles:         users,
 		Users:            users,

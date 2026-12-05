@@ -1156,6 +1156,34 @@ table "user_memories" {
     null    = false
     default = sql("now()")
   }
+  column "pinned" {
+    type    = boolean
+    null    = false
+    default = false
+  }
+  column "scope" {
+    type    = text
+    null    = false
+    default = "global"
+  }
+  column "project_id" {
+    type = uuid
+    null = true
+  }
+  column "status" {
+    type    = text
+    null    = false
+    default = "active"
+  }
+  column "source" {
+    type    = text
+    null    = false
+    default = "user"
+  }
+  column "content_key" {
+    type = text
+    null = false
+  }
   primary_key {
     columns = [column.id]
   }
@@ -1164,8 +1192,38 @@ table "user_memories" {
     ref_columns = [table.users.column.id]
     on_delete   = CASCADE
   }
+  foreign_key "user_memories_project_id_fkey" {
+    columns     = [column.project_id]
+    ref_columns = [table.projects.column.id]
+    on_delete   = CASCADE
+  }
+  check "user_memories_scope_chk" {
+    expr = "(scope = 'global' AND project_id IS NULL) OR (scope = 'project' AND project_id IS NOT NULL)"
+  }
+  check "user_memories_status_chk" {
+    expr = "status IN ('active', 'proposed')"
+  }
+  check "user_memories_source_chk" {
+    expr = "source IN ('user', 'tool', 'auto', 'import')"
+  }
   index "idx_user_memories_user" {
     columns = [column.user_id, column.created_at]
+  }
+  index "idx_user_memories_dedupe" {
+    unique = true
+    on {
+      column = column.user_id
+    }
+    on {
+      expr = "COALESCE(project_id, '00000000-0000-0000-0000-000000000000'::uuid)"
+    }
+    on {
+      column = column.content_key
+    }
+  }
+  index "idx_user_memories_project" {
+    columns = [column.project_id]
+    where   = sql("project_id IS NOT NULL")
   }
 }
 
