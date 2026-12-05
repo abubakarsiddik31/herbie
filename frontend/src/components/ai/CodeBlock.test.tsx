@@ -1,6 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ArtifactActionsContext } from "./artifacts";
 import { CodeBlock } from "./CodeBlock";
 
 describe("CodeBlock", () => {
@@ -103,5 +104,195 @@ describe("CodeBlock", () => {
 
     // Dialog content opens
     expect(screen.getByText("artifact preview")).toBeInTheDocument();
+  });
+});
+
+describe("CodeBlock canvas artifacts", () => {
+  const DOC = "# Plan\n\n- alpha\n- beta\n";
+
+  function doc(lang = "document", body = DOC, props: { streaming?: boolean } = {}) {
+    return (
+      <CodeBlock {...props}>
+        <code className={`language-${lang}`}>{body}</code>
+      </CodeBlock>
+    );
+  }
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("renders a document fence as a rendered preview by default", () => {
+    render(doc());
+    expect(screen.getByText("artifact")).toBeInTheDocument();
+    expect(within(screen.getByTestId("document-preview")).getByRole("heading", { name: "Plan" })).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("opens plain markdown and csv fences as code with a preview tab", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(doc("markdown"));
+    expect(screen.queryByTestId("document-preview")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "View preview" }));
+    expect(screen.getByTestId("document-preview")).toBeInTheDocument();
+    unmount();
+
+    render(doc("csv", "a,b\n1,2\n"));
+    await user.click(screen.getByRole("button", { name: "View preview" }));
+    const cells = within(screen.getByTestId("csv-preview")).getAllByRole("cell");
+    expect(cells.map((c) => c.textContent)).toEqual(["a", "b", "1", "2"]);
+  });
+
+  it("does not execute raw html inside a markdown document", () => {
+    render(doc("document", "hi <script>window.__pwned = 1</script><img src=x onerror=\"window.__pwned=1\">"));
+    expect(document.querySelector("script")).toBeNull();
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("edits inline, updates the live preview, and persists across remounts", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(doc());
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const editor = screen.getByRole("textbox", { name: "Edit content" });
+    expect(editor).toHaveValue(DOC);
+    await user.clear(editor);
+    await user.type(editor, "# Renamed");
+    expect(screen.getByRole("heading", { name: "Renamed" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Stop editing" }));
+    expect(screen.queryByRole("textbox", { name: "Edit content" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Renamed" })).toBeInTheDocument();
+    unmount();
+
+    render(doc());
+    expect(screen.getByRole("heading", { name: "Renamed" })).toBeInTheDocument();
+  });
+
+  it("reverts edits to the generated version", async () => {
+    const user = userEvent.setup();
+    render(doc());
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByRole("textbox", { name: "Edit content" }), "extra line");
+    await user.click(screen.getByRole("button", { name: "Revert edits" }));
+    expect(screen.getByRole("textbox", { name: "Edit content" })).toHaveValue(DOC);
+    expect(screen.queryByRole("button", { name: "Revert edits" })).not.toBeInTheDocument();
+  });
+
+  it("copies the edited text, not the generated text", async () => {
+    const user = userEvent.setup();
+    const writeSpy = vi.spyOn(navigator.clipboard, "writeText");
+    render(doc("document", "# Plan"));
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByRole("textbox", { name: "Edit content" }), "!");
+    await user.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(writeSpy).toHaveBeenCalledWith("# Plan!");
+  });
+
+  it("edits side by side with a live preview in the expanded view", async () => {
+    const user = userEvent.setup();
+    render(doc());
+    await user.click(screen.getByRole("button", { name: "Expand view" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Edit" }));
+    const editor = within(dialog).getByRole("textbox", { name: "Edit content" });
+    await user.clear(editor);
+    await user.type(editor, "## Side");
+    expect(within(dialog).getByRole("heading", { name: "Side" })).toBeInTheDocument();
+  });
+
+  describe("export", () => {
+    function stubDownload() {
+      const blobs: Blob[] = [];
+      const names: string[] = [];
+      Object.assign(URL, {
+        createObjectURL: vi.fn((b: Blob) => {
+          blobs.push(b);
+          return "blob:x";
+        }),
+        revokeObjectURL: vi.fn(),
+      });
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        names.push(this.download);
+      });
+      return { blobs, names };
+    }
+
+    it("offers MD/PDF/DOCX/XLSX/PPTX for documents and downloads the edited content", async () => {
+      const user = userEvent.setup();
+      const { blobs, names } = stubDownload();
+      render(doc());
+      const select = screen.getByRole("combobox", { name: "Export as" });
+      expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
+        "Export",
+        "Markdown (.md)",
+        "PDF (.pdf)",
+        "Word (.docx)",
+        "Excel (.xlsx)",
+        "PowerPoint (.pptx)",
+      ]);
+      await user.click(screen.getByRole("button", { name: "Edit" }));
+      await user.type(screen.getByRole("textbox", { name: "Edit content" }), "tail");
+      await user.selectOptions(select, "md");
+      expect(names).toEqual(["plan.md"]);
+      expect(await blobs[0].text()).toBe(DOC + "tail");
+
+      await user.selectOptions(select, "docx");
+      expect(names).toEqual(["plan.md", "plan.docx"]);
+      expect(blobs[1].type).toContain("wordprocessingml");
+      expect(blobs[1].size).toBeGreaterThan(100);
+    });
+
+    it("exports csv as csv and xlsx", async () => {
+      const user = userEvent.setup();
+      const { names } = stubDownload();
+      render(doc("csv", "a,b\n1,2\n"));
+      const select = screen.getByRole("combobox", { name: "Export as" });
+      await user.selectOptions(select, "csv");
+      await user.selectOptions(select, "xlsx");
+      expect(names).toEqual(["table.csv", "table.xlsx"]);
+    });
+
+    it("exports html, svg and mermaid source only", async () => {
+      const user = userEvent.setup();
+      const { names } = stubDownload();
+      render(doc("html", "<p>hi</p>"));
+      const select = screen.getByRole("combobox", { name: "Export as" });
+      expect(within(select).getAllByRole("option")).toHaveLength(2);
+      await user.selectOptions(select, "html");
+      expect(names).toEqual(["document.html"]);
+    });
+
+    it("is absent for ordinary code blocks", () => {
+      render(doc("python", "print(1)"));
+      expect(screen.queryByRole("combobox", { name: "Export as" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("iterate", () => {
+    it("hands the current (edited) content to the page", async () => {
+      const user = userEvent.setup();
+      const onIterate = vi.fn();
+      render(
+        <ArtifactActionsContext.Provider value={{ onIterate }}>{doc("document", "# Plan")}</ArtifactActionsContext.Provider>,
+      );
+      await user.click(screen.getByRole("button", { name: "Ask Herbie to revise" }));
+      expect(onIterate).toHaveBeenLastCalledWith({ language: "document", content: "# Plan", edited: false });
+      await user.click(screen.getByRole("button", { name: "Edit" }));
+      await user.type(screen.getByRole("textbox", { name: "Edit content" }), "!");
+      await user.click(screen.getByRole("button", { name: "Ask Herbie to revise" }));
+      expect(onIterate).toHaveBeenLastCalledWith({ language: "document", content: "# Plan!", edited: true });
+    });
+
+    it("is hidden where no chat can receive it", () => {
+      render(doc());
+      expect(screen.queryByRole("button", { name: "Ask Herbie to revise" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("locks editing and export while the answer is still streaming", () => {
+    render(doc("document", "# Plan", { streaming: true }));
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Export as" })).not.toBeInTheDocument();
   });
 });

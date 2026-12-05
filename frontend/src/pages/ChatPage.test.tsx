@@ -466,3 +466,30 @@ describe("ChatPage conversation actions", () => {
     await waitFor(() => expect(screen.queryByText("Archived")).not.toBeInTheDocument());
   });
 });
+
+describe("ChatPage artifacts", () => {
+  it("prefills the composer with the artifact when asked to revise it", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("*/api/conversations/c1", () =>
+        HttpResponse.json(detail({ activeLeafId: "a1" }, [
+          message({ id: "u1", role: "user", content: "draft a plan" }),
+          message({ id: "a1", role: "assistant", content: "Here you go:\n\n```document\n# Plan\n\n- alpha\n```\n" }),
+        ])),
+      ),
+    );
+    renderChat();
+    expect(await screen.findByTestId("document-preview")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByRole("textbox", { name: "Edit content" }), "\n- beta");
+    await user.click(screen.getByRole("button", { name: "Ask Herbie to revise" }));
+
+    const composer = screen.getByPlaceholderText(/Message Herbie/);
+    await waitFor(() => expect(composer).toHaveFocus());
+    const value = (composer as HTMLTextAreaElement).value;
+    expect(value).toContain("I edited it");
+    expect(value).toContain("```document\n# Plan\n\n- alpha\n\n- beta\n```");
+    expect(value.endsWith("Changes: ")).toBe(true);
+  });
+});
