@@ -20,6 +20,7 @@ const bob = {
 
 let putBody: unknown = null;
 let suspendCalls = 0;
+let roleBody: unknown = null;
 
 const server = setupServer(
   http.get("*/api/admin/users", () => HttpResponse.json({ users: [bob] })),
@@ -27,12 +28,15 @@ const server = setupServer(
     putBody = await request.json();
     return HttpResponse.json({});
   }),
+  http.patch("*/api/admin/users/u2/role", async ({ request }) => { roleBody = await request.json(); return HttpResponse.json({}); }),
+  http.get("*/api/admin/users/u2/usage", () =>
+    HttpResponse.json({ totals: [{ kind: "chat", model: "gpt-5", inputTokens: 10, outputTokens: 5, requests: 2, costUsd: 0.0123 }] })),
   http.post("*/api/admin/users/u2/suspend", () => { suspendCalls++; return HttpResponse.json({}); }),
 );
 
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 beforeEach(() => {
-  putBody = null; suspendCalls = 0;
+  putBody = null; suspendCalls = 0; roleBody = null;
   useAuth.setState({ user: { id: "u1", email: "root@x.co", role: "admin" }, accessToken: "tok" });
 });
 afterEach(() => server.resetHandlers());
@@ -63,5 +67,15 @@ describe("AdminBudgetsPage", () => {
     setup();
     await user.click(await screen.findByRole("button", { name: "Suspend bob@x.co" }));
     await waitFor(() => expect(suspendCalls).toBe(1));
+  });
+
+  it("changes a role and shows per-user usage", async () => {
+    const user = userEvent.setup();
+    setup();
+    await user.click(await screen.findByRole("button", { name: "Promote bob@x.co" }));
+    await waitFor(() => expect(roleBody).toEqual({ role: "admin" }));
+    await user.click(screen.getByRole("button", { name: "Usage for bob@x.co" }));
+    expect(await screen.findByText("gpt-5")).toBeTruthy();
+    expect(screen.getByText("$0.0123")).toBeTruthy();
   });
 });

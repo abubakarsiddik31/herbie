@@ -1,4 +1,4 @@
-h1:XU/j8mZG8m+2GVb/dcBW0jRRBLv/Lnq/jlaIZ04HbiA=
+h1:DIgfmrRUUx74KA4D2inDJdja0gRwd3iPjr0jIk+MRXQ=
 00001_init.sql h1:JzcSZ+hS8j4FBAEasJFC0KyqFe8QRjnFIzvK0l53Y8c=
 20260831070441_add_user_tools.sql h1:n33/K0eZGdHtRI+bx6ZatvlLEfNacVO1BPCCAkewmAE=
 20260831144933_pending_call_surrogate_id.sql h1:5IOIo7ZQte1f++QNHqs1eJrsPbsQdLaoi1kE0JyxefQ=
@@ -36,4 +36,5 @@ h1:XU/j8mZG8m+2GVb/dcBW0jRRBLv/Lnq/jlaIZ04HbiA=
 20261204103017_audit_request_id.sql h1:Vomi7H6hCWaUDgJfTpO2c5VdrN6fe0pBBRGBweJQ3Gk=
 20261205100000_user_budgets.sql h1:drnZd049sAsaPpncpNeqsoxuOHBJsYLMosKwFowjG7E=
 20261205110000_rag_reliability.sql h1:Cr1ZefEPEyXj7FlQpBmE720Qii4CflzyhPWIGxGOgHg=
-20261205120000_memory_lifecycle.sql h1:DvK6yWTWA28jsPuq5FEvW96QHFaLZfH3L+Yn4TuDWaI=
+20261205130000_admin_settings.sql h1:sky6GuSF/pRj48ccMDsFE83BLGzvb16VvHqNbIWlAtk=
+20261205135000_memory_lifecycle.sql h1:0dllOCV+qxN2+7irSZoZ3YwJn4OEUzZKKbW2Z9k+lmw=

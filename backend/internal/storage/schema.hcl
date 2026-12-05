@@ -2196,3 +2196,69 @@ table "saved_prompts" {
     }
   }
 }
+
+table "provider_settings" {
+  schema = schema.public
+  column "provider" {
+    type = text
+    null = false
+  }
+  column "enabled" {
+    type    = boolean
+    null    = false
+    default = true
+  }
+  column "encrypted_key" {
+    type = jsonb
+    null = true
+  }
+  column "updated_by" {
+    type = uuid
+    null = true
+  }
+  column "updated_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.provider]
+  }
+  foreign_key "provider_settings_updated_by_fkey" {
+    columns     = [column.updated_by]
+    ref_columns = [table.users.column.id]
+    on_delete   = SET_NULL
+  }
+  check "provider_settings_provider_check" {
+    expr = "provider IN ('gemini', 'openai', 'anthropic')"
+  }
+}
+
+table "app_settings" {
+  schema = schema.public
+  column "key" {
+    type = text
+    null = false
+  }
+  column "value" {
+    type = jsonb
+    null = false
+  }
+  column "updated_by" {
+    type = uuid
+    null = true
+  }
+  column "updated_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.key]
+  }
+  foreign_key "app_settings_updated_by_fkey" {
+    columns     = [column.updated_by]
+    ref_columns = [table.users.column.id]
+    on_delete   = SET_NULL
+  }
+}

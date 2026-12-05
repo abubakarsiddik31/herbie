@@ -321,6 +321,8 @@ func main() {
 		Feedback:         storage.NewFeedback(pool),
 		MessageSearch:    storage.NewMessageSearch(pool),
 		UserProviderKeys: storage.NewUserProviderKeys(pool),
+		ProviderSettings: storage.NewProviderSettings(pool),
+		AppSettings:      storage.NewAppSettings(pool),
 		Titles:           titles,
 		MemoryCapture:    memoryCapture,
 		Shares:           storage.NewShares(pool),
