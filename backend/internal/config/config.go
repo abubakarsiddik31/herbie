@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abubakarsiddik31/golem-chatbot/internal/imagegen"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/voice"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
@@ -158,6 +159,11 @@ type Config struct {
 
 	// Voice configures server-side speech-to-text and text-to-speech.
 	Voice voice.Config
+
+	// Image configures image generation and editing. Provider credentials
+	// come from the chat provider keys, so setting OPENAI_API_KEY or
+	// GEMINI_API_KEY is enough to turn it on.
+	Image imagegen.Config
 }
 
 // BudgetConfig is the default per-user spend policy. Zero means unlimited;
@@ -350,6 +356,10 @@ func Load() (Config, error) {
 		botFileMaxBytes = 262144
 	}
 	voiceCfg, err := loadVoice()
+	if err != nil {
+		return Config{}, err
+	}
+	imageCfg, err := loadImage()
 	if err != nil {
 		return Config{}, err
 	}
@@ -583,6 +593,7 @@ func Load() (Config, error) {
 		},
 		WebSearchRequireApproval: envBool("WEB_SEARCH_REQUIRE_APPROVAL", false),
 		Voice:                    voiceCfg,
+		Image:                    imageCfg,
 
 		ToolHTTPTimeout:       time.Duration(toolTimeout) * time.Second,
 		ToolHTTPMaxBytes:      envInt64("TOOL_HTTP_MAX_BYTES", 1<<20),
@@ -886,5 +897,40 @@ func loadVoice() (voice.Config, error) {
 		TTSPerMCharsUSD: ttsRate,
 		MaxAudioBytes:   envInt64("VOICE_MAX_AUDIO_BYTES", 10<<20),
 		MaxTTSChars:     maxChars,
+	}, nil
+}
+
+// loadImage reads the IMAGE_* settings. Approval defaults on because every
+// generation spends money.
+func loadImage() (imagegen.Config, error) {
+	openAIRate, err := envFloat("IMAGE_OPENAI_USD_PER_IMAGE", 0.04)
+	if err != nil {
+		return imagegen.Config{}, err
+	}
+	geminiRate, err := envFloat("IMAGE_GEMINI_USD_PER_IMAGE", 0.039)
+	if err != nil {
+		return imagegen.Config{}, err
+	}
+	perCall, err := envInt("IMAGE_MAX_PER_CALL", 4)
+	if err != nil {
+		return imagegen.Config{}, err
+	}
+	if openAIRate < 0 || geminiRate < 0 || perCall < 1 || perCall > 10 {
+		return imagegen.Config{}, errors.New("invalid IMAGE_* settings: rates must be >= 0 and IMAGE_MAX_PER_CALL 1..10")
+	}
+	def := strings.ToLower(strings.TrimSpace(os.Getenv("IMAGE_PROVIDER")))
+	if def != "" && def != imagegen.ProviderOpenAI && def != imagegen.ProviderGemini {
+		return imagegen.Config{}, errors.New("invalid IMAGE_PROVIDER: use openai or gemini")
+	}
+	return imagegen.Config{
+		Disabled:          !envBool("IMAGE_ENABLED", true),
+		Default:           def,
+		OpenAIModel:       env("IMAGE_OPENAI_MODEL", "gpt-image-1"),
+		GeminiModel:       env("IMAGE_GEMINI_MODEL", "gemini-2.5-flash-image"),
+		OpenAIUSDPerImage: openAIRate,
+		GeminiUSDPerImage: geminiRate,
+		MaxPerCall:        perCall,
+		MaxBytes:          envInt64("IMAGE_MAX_BYTES", 20<<20),
+		RequireApproval:   envBool("IMAGE_REQUIRE_APPROVAL", true),
 	}, nil
 }
