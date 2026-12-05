@@ -21,14 +21,17 @@ func TestUsageSummaryBigintTotals(t *testing.T) {
 		t.Fatalf("user setup: %v", err)
 	}
 	usage := NewUsage(pool)
-	// ~3B input tokens in the window: the old ::int cast errored with
-	// "integer out of range" and failed the whole page.
-	if err := usage.Add(ctx, UsageEvent{
-		UserID: user.ID, Kind: "chat", Model: "test-model",
-		InputTokens: 3_000_000_000, OutputTokens: 1_000_000_000,
-		Requests: 1, CostMicros: 4321,
-	}); err != nil {
-		t.Fatalf("add: %v", err)
+	// The column itself is int4 (each event is in range); the window SUM is
+	// what overflowed the old ::int cast. Two rows of 2B tokens each give a
+	// 4B-token window: past the int4 maximum, fine as ::bigint.
+	for i := 0; i < 2; i++ {
+		if err := usage.Add(ctx, UsageEvent{
+			UserID: user.ID, Kind: "chat", Model: "test-model",
+			InputTokens: 2_000_000_000, OutputTokens: 500_000_000,
+			Requests: 1, CostMicros: 4321,
+		}); err != nil {
+			t.Fatalf("add: %v", err)
+		}
 	}
 	if err := usage.RecordSearch(ctx, SearchQuery{
 		UserID: user.ID, Query: "q", Kind: "web_search", Provider: "wigolo",
@@ -38,13 +41,13 @@ func TestUsageSummaryBigintTotals(t *testing.T) {
 
 	sum, err := usage.Summary(ctx, user.ID, 30)
 	if err != nil {
-		t.Fatalf("summary with 4B tokens: %v", err)
+		t.Fatalf("summary with a 4B-token window: %v", err)
 	}
 	if len(sum.Totals) != 1 {
 		t.Fatalf("totals rows = %d, want 1", len(sum.Totals))
 	}
 	r := sum.Totals[0]
-	if r.InputTokens != 3_000_000_000 || r.OutputTokens != 1_000_000_000 {
+	if r.InputTokens != 4_000_000_000 || r.OutputTokens != 1_000_000_000 {
 		t.Fatalf("totals = %+v, want the full bigint sums", r)
 	}
 	if sum.Searches.TotalQueries != 1 || len(sum.Searches.ByProvider) != 1 || len(sum.Searches.Daily) != 1 ||
@@ -54,7 +57,7 @@ func TestUsageSummaryBigintTotals(t *testing.T) {
 	if sum.Tools.TotalExecutions != 0 || len(sum.Tools.ByTool) != 0 {
 		t.Fatalf("tools overview wrong: %+v", sum.Tools)
 	}
-	if len(sum.Daily) != 1 || sum.Daily[0].InputTokens != 3_000_000_000 {
+	if len(sum.Daily) != 1 || sum.Daily[0].InputTokens != 4_000_000_000 {
 		t.Fatalf("daily rows = %+v, want the bigint total", sum.Daily)
 	}
 }
