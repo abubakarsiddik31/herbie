@@ -129,6 +129,12 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
 		return
 	}
+	// Indexing spends OCR/embedding tokens, so a suspended or capped account
+	// cannot grow its corpus (same gate as attachments).
+	if d := s.budgetDenialFor(r.Context(), userID); d != nil {
+		writeBudgetDenial(w, d)
+		return
+	}
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "multipart form required")
 		return

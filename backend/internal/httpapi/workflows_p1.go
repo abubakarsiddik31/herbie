@@ -317,6 +317,7 @@ func (s *Server) StartWorkflowScheduler(parent context.Context) {
 		s.sweepStaleWorkflowRuns(parent)
 		lastSweep := time.Now()
 		for {
+			s.backfillWebhookSecrets(parent)
 			select {
 			case <-parent.Done():
 				return
@@ -351,9 +352,38 @@ func (s *Server) sweepStaleWorkflowRuns(ctx context.Context) {
 	}
 }
 
+// recordSkippedScheduledRun persists a "skipped" run row for a scheduled
+// occurrence that was refused before execution (suspended owner or exhausted
+// budget), so the run history shows why nothing happened. The occurrence is
+// already consumed by the claim, so the refusal is recorded, not retried.
+func (s *Server) recordSkippedScheduledRun(ctx context.Context, wf storage.Workflow, now time.Time, reason string) {
+	s.deps.Log.Warn("workflow scheduled run skipped", "workflow_id", wf.ID, "user_id", wf.UserID, "reason", reason)
+	input := map[string]any{
+		"scheduledAt": now.UTC().Format(timeRFC3339),
+		"schedule":    wf.ScheduleCron,
+		"timezone":    wf.ScheduleTimezone,
+	}
+	inputBytes, _ := json.Marshal(input)
+	finished := now
+	if _, err := s.deps.Workflows.CreateRun(ctx, storage.WorkflowRun{
+		WorkflowID:      wf.ID,
+		UserID:          wf.UserID,
+		Status:          "skipped",
+		TriggerSource:   "schedule",
+		InputData:       inputBytes,
+		WorkflowVersion: wf.Version,
+		Error:           &reason,
+		FinishedAt:      &finished,
+	}); err != nil {
+		s.deps.Log.Error("workflow skipped run record", "err", err, "workflow_id", wf.ID)
+	}
+}
+
 // fireDueWorkflows claims and launches every due scheduled workflow. The
 // claim is a compare-and-swap on last_scheduled_at, so only one server
-// instance runs each occurrence.
+// instance runs each occurrence. Like fireRoutine, a claimed occurrence is
+// consumed either way: a suspended owner or an exhausted budget skips the
+// run instead of executing it.
 func (s *Server) fireDueWorkflows(ctx context.Context, now time.Time, sem chan struct{}) {
 	list, err := s.deps.Workflows.ListScheduled(ctx)
 	if err != nil {
@@ -367,6 +397,14 @@ func (s *Server) fireDueWorkflows(ctx context.Context, now time.Time, sem chan s
 			continue
 		}
 		if !ok {
+			continue
+		}
+		if _, suspended := s.suspended(ctx, wf.UserID); suspended {
+			s.recordSkippedScheduledRun(ctx, wf, now, "account suspended")
+			continue
+		}
+		if denial := s.budgetDenialFor(ctx, wf.UserID); denial != nil {
+			s.recordSkippedScheduledRun(ctx, wf, now, denial.message)
 			continue
 		}
 		select {
