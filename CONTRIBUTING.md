@@ -94,3 +94,8 @@ scripts/smoke.sh
 ## Questions or Help?
 
 Feel free to open a [GitHub Discussion](https://github.com/abubakarsiddik31/herbie/discussions) or submit an issue with the appropriate template.
+
+
+## Licensing and sign-off
+
+Herbie is licensed under AGPL-3.0-or-later. By contributing you agree your contribution is licensed under the same terms. We use the [Developer Certificate of Origin](https://developercertificate.org/): sign every commit with `git commit -s` (adds a `Signed-off-by` line).
