@@ -450,6 +450,7 @@ func main() {
 		OAuth:            oauthProviders(cfg),
 		Convos:           storage.NewConversations(pool),
 		Prompts:          storage.NewSavedPrompts(pool),
+		Skills:           storage.NewSkills(pool),
 		Msgs:             storage.NewMessages(pool),
 		Feedback:         storage.NewFeedback(pool),
 		MessageSearch:    storage.NewMessageSearch(pool),

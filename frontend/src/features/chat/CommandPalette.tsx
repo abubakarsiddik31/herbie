@@ -14,6 +14,7 @@ import {
   Settings,
   Share2,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Wrench,
   type LucideIcon,
@@ -169,6 +170,13 @@ export function CommandPalette({
         title: "Documents library",
         icon: FileUp,
         run: () => navigate("/documents"),
+      },
+      {
+        id: "nav-skills",
+        category: "Navigation",
+        title: "Skills library",
+        icon: Sparkles,
+        run: () => navigate("/skills"),
       },
       {
         id: "nav-tools",

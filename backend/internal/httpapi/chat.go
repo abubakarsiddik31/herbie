@@ -499,6 +499,7 @@ func canonicalJSON(raw []byte) string {
 // plain conversation). The sink opens only after those steps so failures
 // stay plain HTTP errors.
 func (s *Server) runTurn(ctx context.Context, userID, convID, projectID string, spec chat.RunSpec, botID *string, history []model.Message, prompt string, parts []model.Part, known map[string]bool, startParentID string, w http.ResponseWriter) {
+	spec = s.withSkills(ctx, userID, spec, prompt, botID != nil)
 	spec, history, compacted := s.maybeCompact(ctx, userID, convID, spec, history)
 	// Tools load before the SSE sink goes out so failures can still be
 	// plain HTTP errors. One broken config skips that tool only (logged by
@@ -589,6 +590,7 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 	if bot != nil {
 		botID = &bot.ID
 		deps.BotID = bot.ID
+		deps.SaveSkill = s.saveSkillFor(userID)
 		if s.deps.BotFiles != nil {
 			deps.BotFS = botFSAdapter{fs: s.deps.BotFiles, userID: userID}
 		}
@@ -899,6 +901,9 @@ func (s *Server) userTools(ctx context.Context, userID string, ragEnabled bool, 
 	}
 	if s.deps.Memories != nil {
 		tools = append(tools, chat.RememberTool())
+	}
+	if bot != nil && s.deps.Skills != nil {
+		tools = append(tools, chat.SaveSkillTool())
 	}
 	tools = append(tools, s.imageTools(ctx, userID)...)
 	if bot != nil && s.deps.BotFiles != nil {
