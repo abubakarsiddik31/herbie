@@ -69,6 +69,9 @@ type ServerDeps struct {
 	BotFiles    BotFileStore
 	BotRuns     BotRunStore
 	BotRoutines BotRoutineStore
+	// Research is the deep-research run queue; nil = feature off (API reports
+	// unavailable, the chat tool is not registered).
+	Research ResearchStore
 	// BotNotifications is the run inbox; UserLookup resolves the owner's
 	// email for notification mail; NotifyHTTP overrides the webhook client
 	// (tests). All optional: nil disables that channel.
@@ -166,6 +169,9 @@ type Server struct {
 	// HTTP handlers (task enqueue, cancel, approvals) read it from request
 	// goroutines — set-once, never cleared.
 	runner atomic.Pointer[botRunner]
+	// research is the deep-research queue worker (set once by
+	// StartResearchRunner).
+	research atomic.Pointer[researchRunner]
 	// botAgent is the Agent narrowed to the run surface the background
 	// runner calls; defaulted to deps.Agent and swapped by runner tests.
 	botAgent botAgentAPI
@@ -377,6 +383,12 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("GET /api/bot-runs/{id}", s.handleGetBotRun)
 	authed.HandleFunc("POST /api/bot-runs/{id}/cancel", s.handleCancelBotRun)
 	authed.HandleFunc("POST /api/bot-runs/{id}/approvals", s.handleBotRunApprovals)
+	authed.HandleFunc("GET /api/research/config", s.handleResearchConfig)
+	authed.HandleFunc("POST /api/research", s.handleStartResearch)
+	authed.HandleFunc("GET /api/research", s.handleListResearch)
+	authed.HandleFunc("GET /api/research/{id}", s.handleGetResearch)
+	authed.HandleFunc("POST /api/research/{id}/cancel", s.handleCancelResearch)
+	authed.HandleFunc("DELETE /api/research/{id}", s.handleDeleteResearch)
 	authed.HandleFunc("GET /api/mcp/catalog", s.handleListMCPCatalog)
 	authed.HandleFunc("POST /api/mcp/catalog/{appId}/link", s.handleLinkCatalogApp)
 	authed.HandleFunc("POST /api/mcp/catalog/{appId}/unlink", s.handleUnlinkCatalogApp)

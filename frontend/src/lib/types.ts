@@ -499,3 +499,23 @@ export interface AdminUser {
   suspendedReason: string;
   budget: AdminUserBudget;
 }
+
+export type ResearchStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type ResearchStepStatus = "pending" | "in_progress" | "completed" | "cancelled";
+export type ResearchClaimStatus = "corroborated" | "single_source" | "contested";
+export interface ResearchPlanItem { id: string; content: string; activeForm?: string; status: ResearchStepStatus }
+export interface ResearchEvent { at: string; stage: string; message: string }
+export interface ResearchSource { index: number; title: string; url: string; snippet: string; read: boolean }
+export interface ResearchClaim { text: string; sources: number[]; status: ResearchClaimStatus }
+export interface ResearchRun {
+  id: string; question: string; model: string; status: ResearchStatus; stage: string;
+  conversationId: string; botId: string;
+  plan: { items: ResearchPlanItem[] }; events: ResearchEvent[]; sources: ResearchSource[]; claims: ResearchClaim[];
+  report: string; error: string;
+  inputTokens: number; outputTokens: number; requests: number; costUsd: number;
+  createdAt: string; startedAt: string | null; finishedAt: string | null;
+}
+export interface ResearchConfig {
+  available: boolean; reason: string; provider: string;
+  maxSources: number; maxSubQueries: number; maxTokensPerRun: number; maxUsdPerRun: number; maxActivePerUser: number;
+}

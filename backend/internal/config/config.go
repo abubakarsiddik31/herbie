@@ -122,6 +122,18 @@ type Config struct {
 	WorkflowSchedulerTickInterval time.Duration
 	MaxWorkflowVersions           int
 
+	// Deep research: the in-process worker that drains research_runs.
+	// MaxTokens/MaxMicroUSD are the per-run hard stops (0 = no per-run cap;
+	// the user's budget still applies); MaxActivePerUser bounds queued +
+	// running runs per user.
+	ResearchEnabled          bool
+	ResearchConcurrency      int
+	ResearchMaxActivePerUser int
+	ResearchMaxSources       int
+	ResearchMaxSubQueries    int
+	ResearchMaxTokens        int64
+	ResearchMaxMicroUSD      int64
+
 	// BotFileMaxBytes caps the per-call content size of a bot's write_file
 	// tool (the persistent per-bot workspace).
 	BotFileMaxBytes int
@@ -367,6 +379,21 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	researchTokens, err := envNonNegInt64("RESEARCH_MAX_TOKENS_PER_RUN")
+	if err != nil {
+		return Config{}, err
+	}
+	if os.Getenv("RESEARCH_MAX_TOKENS_PER_RUN") == "" {
+		researchTokens = 400_000
+	}
+	researchUSD, err := envFloat("RESEARCH_MAX_USD_PER_RUN", 2)
+	if err != nil {
+		return Config{}, err
+	}
+	if researchUSD < 0 || math.IsNaN(researchUSD) || math.IsInf(researchUSD, 0) {
+		return Config{}, fmt.Errorf("invalid RESEARCH_MAX_USD_PER_RUN: %q (want a non-negative number)", os.Getenv("RESEARCH_MAX_USD_PER_RUN"))
+	}
+	researchMicros := int64(math.Round(researchUSD * 1e6))
 	dims, err := envInt("EMBEDDING_DIMS", 768)
 	if err != nil {
 		return Config{}, err
@@ -616,6 +643,14 @@ func Load() (Config, error) {
 		WorkflowSchedulerTickInterval: time.Duration(wfTickMs) * time.Millisecond,
 		MaxWorkflowVersions:           maxWfVersions,
 		BotFileMaxBytes:               botFileMaxBytes,
+
+		ResearchEnabled:          envBool("RESEARCH_ENABLED", true),
+		ResearchConcurrency:      envIntOr("RESEARCH_RUNNER_CONCURRENCY", 1),
+		ResearchMaxActivePerUser: envIntOr("RESEARCH_MAX_ACTIVE_PER_USER", 2),
+		ResearchMaxSources:       envIntOr("RESEARCH_MAX_SOURCES", 10),
+		ResearchMaxSubQueries:    envIntOr("RESEARCH_MAX_SUBQUERIES", 5),
+		ResearchMaxTokens:        researchTokens,
+		ResearchMaxMicroUSD:      researchMicros,
 
 		RAG: RAGConfig{
 			Enabled:                   envBool("RAG_ENABLED", false),
