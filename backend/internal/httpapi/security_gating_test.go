@@ -517,6 +517,7 @@ func TestBackfillWebhookSecrets(t *testing.T) {
 	store := newFakeWorkflowStore()
 	slug := "legacy-hook"
 	keep := "already-secret"
+	keepSlug := "keep-hook"
 	nodes, edges := graph("hello")
 	nb, _ := json.Marshal(nodes)
 	eb, _ := json.Marshal(edges)
@@ -526,7 +527,7 @@ func TestBackfillWebhookSecrets(t *testing.T) {
 	})
 	_, _ = store.Create(context.Background(), storage.Workflow{
 		ID: "wf-keep", UserID: "owner", Name: "Keep", TriggerType: "webhook",
-		WebhookSlug: &slug, WebhookSecret: keep, IsActive: true, Nodes: nb, Edges: eb,
+		WebhookSlug: &keepSlug, WebhookSecret: keep, IsActive: true, Nodes: nb, Edges: eb,
 	})
 	srv := newWorkflowServerForScheduler(store)
 
