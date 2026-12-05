@@ -146,9 +146,34 @@ func TestOAuthLoginProvisionLinkAndRelogin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("link: %v", err)
 	}
-	pw, err := svc.Login(ctx, "p@x.co", "longenough1")
-	if err != nil || pw.User.ID != linked.User.ID {
-		t.Fatalf("password login after link: %v", err)
+	if _, err := svc.Login(ctx, "p@x.co", "longenough1"); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Fatalf("squatter password must not survive linking, got %v (user %s)", err, linked.User.ID)
+	}
+}
+
+func TestOAuthLinkOntoUnverifiedAccountEvictsSquatter(t *testing.T) {
+	ctx := context.Background()
+	svc, refresh := newSessionService()
+
+	squat, err := svc.Register(ctx, "victim@x.co", "attackerpass1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live, _ := svc.Sessions(ctx, squat.User.ID); len(live) != 1 {
+		t.Fatalf("setup: expected attacker session, got %d", len(live))
+	}
+	res, err := svc.OAuthLogin(ctx, "google", "victim-sub", "victim@x.co")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.User.ID != squat.User.ID {
+		t.Fatal("expected link onto existing account")
+	}
+	if _, err := svc.Login(ctx, "victim@x.co", "attackerpass1"); err == nil {
+		t.Fatal("attacker password still works after OAuth link")
+	}
+	if ok, _ := refresh.SessionLive(ctx, squat.User.ID, squat.SessionID); ok {
+		t.Fatal("attacker session still live")
 	}
 }
 
@@ -322,16 +347,16 @@ func TestPasswordResetSpendsTokenAndRevokesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.ResetPassword(ctx, token, "evenlonger12"); !errors.Is(err, auth.ErrInvalidToken) {
+	if _, err := svc.ResetPassword(ctx, token, "evenlonger12"); !errors.Is(err, auth.ErrInvalidToken) {
 		t.Fatalf("superseded token = %v", err)
 	}
-	if err := svc.ResetPassword(ctx, second, "short"); !errors.Is(err, auth.ErrWeakPassword) {
+	if _, err := svc.ResetPassword(ctx, second, "short"); !errors.Is(err, auth.ErrWeakPassword) {
 		t.Fatalf("weak password = %v", err)
 	}
-	if err := svc.ResetPassword(ctx, second, "evenlonger12"); err != nil {
+	if _, err := svc.ResetPassword(ctx, second, "evenlonger12"); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.ResetPassword(ctx, second, "evenlonger12"); !errors.Is(err, auth.ErrInvalidToken) {
+	if _, err := svc.ResetPassword(ctx, second, "evenlonger12"); !errors.Is(err, auth.ErrInvalidToken) {
 		t.Fatalf("reuse = %v", err)
 	}
 	if _, err := svc.Login(ctx, "reset@b.co", "longenough1"); !errors.Is(err, auth.ErrInvalidCredentials) {
@@ -392,7 +417,7 @@ func TestOAuthEmailsCountAsVerified(t *testing.T) {
 	if err != nil || token == "" {
 		t.Fatalf("reset for oauth account: %q %v", token, err)
 	}
-	if err := svc.ResetPassword(ctx, token, "longenough1"); err != nil {
+	if _, err := svc.ResetPassword(ctx, token, "longenough1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Login(ctx, "oauth@b.co", "longenough1"); err != nil {

@@ -479,7 +479,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 
 	s.mux.Handle("/api/", s.requireAuth(s.requireActive(authed)))
 
-	return s, withCORS(deps.Cfg.FrontendOrigin, requestID(s.instrument(s.recoverPanics(s.mux))))
+	return s, withCORS(deps.Cfg.FrontendOrigin, securityHeaders(requestID(s.instrument(s.recoverPanics(s.mux)))))
 }
 
 func (s *Server) isSecure(r *http.Request) bool {
@@ -490,4 +490,16 @@ func (s *Server) isSecure(r *http.Request) bool {
 	}
 	return strings.HasPrefix(s.deps.Cfg.FrontendOrigin, "https://") ||
 		strings.HasPrefix(s.deps.Cfg.OAuth.RedirectBase, "https://")
+}
+
+// securityHeaders adds defence-in-depth headers to every API response. The
+// API never serves documents that need scripts or subresources, so a locked
+// down CSP neutralizes any user-supplied HTML/SVG served inline.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }

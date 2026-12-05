@@ -866,13 +866,10 @@ func (s *Server) handlePublicWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// If a custom webhook response was produced
 	if res.Response != nil {
-		for k, v := range res.Response.Headers {
+		for k, v := range workflow.SafeResponseHeaders(res.Response.Headers) {
 			w.Header().Set(k, v)
 		}
-		status := res.Response.StatusCode
-		if status == 0 {
-			status = http.StatusOK
-		}
+		status := workflow.SafeResponseStatus(res.Response.StatusCode)
 		writeJSON(w, status, res.Response.Body)
 		return
 	}

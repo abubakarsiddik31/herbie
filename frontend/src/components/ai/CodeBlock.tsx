@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import React, { isValidElement, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, Code as CodeIcon, Eye, Maximize2, Pencil, RotateCcw, Loader2, Sparkles } from "lucide-react";
 import { useTheme } from "next-themes";
@@ -33,13 +34,22 @@ function getCodeDetails(children: React.ReactNode): { language: string; code: st
   return { language: "", code: extractText(children) };
 }
 
+/** Sanitize SVG markup (from the model, imports or shares) before it touches the DOM. */
+export function sanitizeSvg(markup: string): string {
+  return DOMPurify.sanitize(markup, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    FORBID_TAGS: ["foreignObject", "script", "style", "iframe", "object", "embed"],
+    FORBID_ATTR: ["style"],
+  });
+}
+
 let mermaidPromise: Promise<typeof import("mermaid")> | null = null;
 function getMermaid() {
   if (!mermaidPromise) {
     mermaidPromise = import("mermaid").then((m) => {
       m.default.initialize({
         startOnLoad: false,
-        securityLevel: "loose",
+        securityLevel: "strict",
         fontFamily: "inherit",
       });
       return m;
@@ -78,7 +88,7 @@ export function MermaidPreview({
           mermaid.initialize({
             startOnLoad: false,
             theme: isDark ? "dark" : "default",
-            securityLevel: "loose",
+            securityLevel: "strict",
           });
           const id = `mermaid-${Math.random().toString(36).slice(2, 9)}`;
           const res = await mermaid.render(id, trimmed);
@@ -155,7 +165,7 @@ export function SvgPreview({ code }: { code: string }) {
     <div className="flex items-center justify-center p-6 bg-muted/20 rounded-md border overflow-auto" data-testid="svg-preview">
       <div
         className="max-w-full max-h-[400px] flex items-center justify-center [&_svg]:max-w-full [&_svg]:h-auto"
-        dangerouslySetInnerHTML={{ __html: trimmed }}
+        dangerouslySetInnerHTML={{ __html: sanitizeSvg(trimmed) }}
       />
     </div>
   );
@@ -220,9 +230,12 @@ ${trimmed}
 export function CodeBlock({
   children,
   streaming,
+  untrusted,
 }: {
   children: React.ReactNode;
   streaming?: boolean;
+  /** Shared/imported content: never auto-render html/svg previews. */
+  untrusted?: boolean;
 }) {
   const preRef = useRef<HTMLPreElement | null>(null);
   const [copied, setCopied] = useState(false);
@@ -239,7 +252,9 @@ export function CodeBlock({
   const { edited, save, revert } = useArtifactDraft(originalCode, canEdit);
   const code = edited ?? originalCode;
   const [editing, setEditing] = useState(false);
-  const [tab, setTab] = useState<"code" | "preview">(info?.defaultTab ?? "code");
+  const [tab, setTab] = useState<"code" | "preview">(
+    untrusted && (info?.kind === "html" || info?.kind === "svg") ? "code" : (info?.defaultTab ?? "code"),
+  );
 
   async function copy() {
     const textToCopy = code || preRef.current?.textContent || "";
