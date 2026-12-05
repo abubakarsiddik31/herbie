@@ -53,6 +53,7 @@ type ServerDeps struct {
 	UserProviderKeys ProviderKeyStore
 	ModelCatalog     ModelCatalogStore
 	Titles           TitleGenerator
+	MemoryCapture    MemoryExtractor
 	Usage            UsageStore
 	// Budgets and Spend enforce per-user caps and suspension; nil Budgets
 	// leaves runs unrestricted (offline unit servers).
@@ -235,6 +236,9 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("PATCH /api/profile", s.handlePatchProfile)
 	authed.HandleFunc("GET /api/memories", s.handleListMemories)
 	authed.HandleFunc("POST /api/memories", s.handleCreateMemory)
+	authed.HandleFunc("PATCH /api/memories/{id}", s.handleUpdateMemory)
+	authed.HandleFunc("GET /api/memories/export", s.handleExportMemories)
+	authed.HandleFunc("POST /api/memories/import", s.handleImportMemories)
 	authed.HandleFunc("DELETE /api/memories/{id}", s.handleDeleteMemory)
 	authed.HandleFunc("DELETE /api/memories", s.handleClearMemories)
 	authed.HandleFunc("GET /api/models", s.handleListModels)

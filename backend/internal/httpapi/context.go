@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
@@ -56,7 +55,7 @@ func estimateAttachments(history []model.Message, parts []model.Part) int {
 // instructions (including memory and user preferences), history, the new
 // prompt, and attachments. Exact provider counting is attempted with a short
 // timeout; any failure falls back to the 4-chars/token estimate.
-func (s *Server) contextBreakdown(ctx context.Context, userID string, spec chat.RunSpec, history []model.Message, prompt string, parts []model.Part, tools []tool.Tool[chat.Deps]) contextBreakdown {
+func (s *Server) contextBreakdown(ctx context.Context, userID, projectID string, spec chat.RunSpec, history []model.Message, prompt string, parts []model.Part, tools []tool.Tool[chat.Deps]) contextBreakdown {
 	instructions := chat.PromptFor(spec, tools)
 	b := contextBreakdown{
 		SystemTokens:     chat.EstimateTextTokens(instructions),
@@ -66,14 +65,8 @@ func (s *Server) contextBreakdown(ctx context.Context, userID string, spec chat.
 		Model:            spec.Model,
 	}
 	if s.deps.Memories != nil {
-		if mems, err := s.deps.Memories.List(ctx, userID); err == nil {
-			var sb strings.Builder
-			for _, m := range mems {
-				sb.WriteString("- ")
-				sb.WriteString(m.Content)
-				sb.WriteString("\n")
-			}
-			b.MemoryTokens = chat.EstimateTextTokens(sb.String())
+		if mems, err := s.deps.Memories.ListActive(ctx, userID, projectID); err == nil {
+			b.MemoryTokens = chat.EstimateTextTokens(memoryBlock(mems, memoryTokenBudget))
 		}
 	}
 	if s.deps.Profiles != nil {
