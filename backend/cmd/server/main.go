@@ -183,6 +183,9 @@ func main() {
 	docStore := storage.NewDocuments(pool)
 	var ingestWake func()
 	var startIngest func(rates cost.Table)
+	// ingestWorkerRef holds the queue worker so the HTTP server's budget
+	// gate can be attached once it exists (the worker starts first).
+	var ingestWorkerRef atomic.Pointer[ingest.Worker]
 	// Build the external stores even when RAG serving is off: account
 	// deletion must still be able to remove originals and vectors from a
 	// previously enabled deployment. Connections are lazy.
@@ -278,6 +281,7 @@ func main() {
 				MaxAttempts: cfg.RAG.IngestMaxAttempts, Workers: cfg.RAG.IngestWorkers, BackoffBase: cfg.RAG.IngestBackoffBase,
 			}, log)
 			ingestWake = worker.Wake
+			ingestWorkerRef.Store(worker)
 			go worker.Run(ctx)
 			sweeper := &ingest.Sweeper{Docs: docStore, Vectors: vs, Objects: objs, Audio: storage.NewAudioClips(pool), Grace: time.Hour, Log: log}
 			go sweeper.Run(ctx, 6*time.Hour)
@@ -509,6 +513,11 @@ func main() {
 	})
 	gate := botSrv.MediaBudgetGate
 	mediaGate.Store(&gate)
+	// Ingestion spends OCR/embedding tokens, so the queue worker defers
+	// documents whose owner is suspended or over budget (S-04).
+	if worker := ingestWorkerRef.Load(); worker != nil {
+		worker.SetGate(botSrv.BudgetBlocked)
+	}
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()

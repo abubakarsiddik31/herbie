@@ -425,6 +425,25 @@ func (d *Documents) FailIngest(ctx context.Context, id string, attempt int, msg 
 	return tag.RowsAffected() == 1, nil
 }
 
+// DeferIngest requeues the claimed document as pending, due at retryAt,
+// behind the same attempt fence as CompleteIngest. The claim's attempts
+// increment is rolled back so gating (suspended owner, exhausted budget)
+// never burns the retry budget: the document waits out the gate instead of
+// failing after MaxAttempts defers. No error is recorded — a deferral is not
+// a failure.
+func (d *Documents) DeferIngest(ctx context.Context, id string, attempt int, retryAt time.Time) (bool, error) {
+	tag, err := d.pool.Exec(ctx,
+		`UPDATE documents SET
+		   status = 'pending', next_attempt_at = $3::timestamptz, locked_at = NULL,
+		   attempts = GREATEST(attempts - 1, 0), status_changed_at = now(), progress = 0, error = NULL
+		 WHERE id = $1 AND status = 'processing' AND attempts = $2`,
+		id, attempt, retryAt)
+	if err != nil {
+		return false, fmt.Errorf("defer document: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // Retry restarts a failed document with a fresh attempt budget. Any other
 // status is ErrNotRetryable; an unknown or foreign id is ErrNotFound.
 func (d *Documents) Retry(ctx context.Context, id, userID string) (Document, error) {

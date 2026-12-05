@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
@@ -19,6 +20,10 @@ type Queue interface {
 	ClaimNext(ctx context.Context) (*storage.Document, error)
 	CompleteIngest(ctx context.Context, id string, attempt, chunks int) (bool, error)
 	FailIngest(ctx context.Context, id string, attempt int, msg string, retryAt *time.Time) (bool, error)
+	// DeferIngest requeues a claimed document as pending, due at retryAt,
+	// without consuming the attempt. Used to park work whose owner is
+	// suspended or over budget.
+	DeferIngest(ctx context.Context, id string, attempt int, retryAt time.Time) (bool, error)
 	RecoverProcessing(ctx context.Context, maxAttempts int) (requeued, failed int, err error)
 	ReapStale(ctx context.Context, lease time.Duration, maxAttempts int) (requeued, failed int, err error)
 }
@@ -43,6 +48,7 @@ type Config struct {
 	BackoffBase time.Duration // first retry delay, doubled per attempt (default 30s)
 	Poll        time.Duration // idle poll interval (default 5s)
 	Lease       time.Duration // processing lease before a stuck doc is reaped (default 15m)
+	Defer       time.Duration // delay before a gated document becomes due again (default 5m)
 }
 
 func (c Config) withDefaults() Config {
@@ -60,6 +66,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.Lease <= 0 {
 		c.Lease = 15 * time.Minute
+	}
+	if c.Defer <= 0 {
+		c.Defer = 5 * time.Minute
 	}
 	return c
 }
@@ -83,10 +92,28 @@ type Worker struct {
 	log   *slog.Logger
 	wake  chan struct{}
 	now   func() time.Time
+	// gate reports whether a document's owner may not be ingested for right
+	// now (suspended or over budget). Set once at boot via SetGate; nil means
+	// everything is ingestable.
+	gate atomic.Pointer[func(context.Context, string) bool]
 }
 
 func NewWorker(q Queue, idx Indexer, usage UsageFunc, cfg Config, log *slog.Logger) *Worker {
 	return &Worker{q: q, idx: idx, usage: usage, cfg: cfg.withDefaults(), log: log, wake: make(chan struct{}, 1), now: time.Now}
+}
+
+// SetGate installs the spend gate (suspension/budget). Safe to call after
+// Run started; the worker picks it up on the next claim.
+func (w *Worker) SetGate(gate func(ctx context.Context, userID string) bool) {
+	w.gate.Store(&gate)
+}
+
+// gated reports whether the claimed document's owner is blocked from
+// ingestion. A missing gate or a gate error admits the document; the gate is
+// a spend control, not a data-integrity one.
+func (w *Worker) gated(ctx context.Context, doc *storage.Document) bool {
+	g := w.gate.Load()
+	return g != nil && (*g)(ctx, doc.UserID)
 }
 
 // Wake nudges idle workers to poll now (called after an upload or retry).
@@ -155,6 +182,21 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	doc, err := w.q.ClaimNext(ctx)
 	if err != nil || doc == nil {
 		return false, err
+	}
+	// Spend gate: a suspended owner or one over budget is neither extracted
+	// nor embedded. The document returns to pending without consuming an
+	// attempt, due again after the defer interval, so it resumes by itself
+	// once the owner is unsuspended or the budget window resets.
+	if w.gated(ctx, doc) {
+		deferAt := w.now().Add(w.cfg.Defer)
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if _, err := w.q.DeferIngest(fctx, doc.ID, doc.Attempts, deferAt); err != nil {
+			w.log.Error("ingest defer", "document", doc.ID, "err", err)
+		} else {
+			w.log.Info("ingest deferred (owner suspended or over budget)", "document", doc.ID, "user_id", doc.UserID, "retry_at", deferAt)
+		}
+		return true, nil
 	}
 	ictx := ctx
 	if pq, ok := w.q.(ProgressQueue); ok && rag.IsMediaMime(doc.Mime) {

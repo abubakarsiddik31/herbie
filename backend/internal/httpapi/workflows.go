@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,42 @@ import (
 	"github.com/abubakarsiddik31/golem/tool"
 	"github.com/google/uuid"
 )
+
+const (
+	// Per-IP and per-slug fixed-window caps for public workflow webhooks,
+	// mirroring the routine-webhook limits. The IP bucket is charged before
+	// the slug lookup (it bounds slug enumeration); the slug bucket only
+	// after the secret verified, so a stranger cannot burn a legitimate
+	// sender's quota with bad secrets.
+	wfWebhookIPMax   = 120
+	wfWebhookSlugMax = 30
+	wfWebhookWindow  = time.Minute
+)
+
+// newWebhookSlug returns a fresh 128-bit URL-safe slug. Slugs are global and
+// the only routing key of a public webhook, so they are generated
+// server-side and unguessable rather than chosen by the user.
+func newWebhookSlug() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// provisionWebhookTrigger generates the slug and secret a webhook trigger
+// needs. Both are server-generated: the slug is global (user-chosen slugs
+// are guessable and enumerable), and the secret is the only authentication
+// for the public endpoint.
+func provisionWebhookTrigger() (slug, secret string, err error) {
+	if slug, err = newWebhookSlug(); err != nil {
+		return "", "", err
+	}
+	if secret, err = newWebhookSecret(); err != nil {
+		return "", "", err
+	}
+	return slug, secret, nil
+}
 
 type WorkflowStore interface {
 	Create(ctx context.Context, w storage.Workflow) (storage.Workflow, error)
@@ -38,6 +76,9 @@ type WorkflowStore interface {
 	Rollback(ctx context.Context, workflowID, userID string, version int) (storage.Workflow, error)
 	ListScheduled(ctx context.Context) ([]storage.Workflow, error)
 	ClaimScheduled(ctx context.Context, id string, prev *time.Time, now time.Time) (bool, error)
+	// ListWebhooksMissingSecret returns webhook-triggered workflows with an
+	// empty secret, so the server can backfill generated ones.
+	ListWebhooksMissingSecret(ctx context.Context) ([]storage.Workflow, error)
 
 	CreateCredential(ctx context.Context, c storage.WorkflowCredential) (storage.WorkflowCredential, error)
 	GetCredential(ctx context.Context, id, userID string) (storage.WorkflowCredential, error)
@@ -262,8 +303,18 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_argument", "workflow name is required")
 		return
 	}
-	if req.WebhookSlug != nil && strings.TrimSpace(*req.WebhookSlug) == "" {
-		req.WebhookSlug = nil
+
+	// Webhook slugs and secrets are always server-generated; client-supplied
+	// values are ignored (they are guessable and would weaken the endpoint).
+	var webhookSlug *string
+	var webhookSecret string
+	if req.TriggerType == "webhook" {
+		slug, secret, err := provisionWebhookTrigger()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "could not generate webhook credentials")
+			return
+		}
+		webhookSlug, webhookSecret = &slug, secret
 	}
 
 	requireApproval := true
@@ -276,8 +327,8 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 		Name:                req.Name,
 		Description:         req.Description,
 		TriggerType:         req.TriggerType,
-		WebhookSlug:         req.WebhookSlug,
-		WebhookSecret:       req.WebhookSecret,
+		WebhookSlug:         webhookSlug,
+		WebhookSecret:       webhookSecret,
 		Nodes:               req.Nodes,
 		Edges:               req.Edges,
 		ExposeAsTool:        req.ExposeAsTool,
@@ -359,12 +410,13 @@ func (s *Server) handlePatchWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := s.deps.Workflows.Update(r.Context(), id, userID, storage.WorkflowPatch{
+	// Webhook slugs and secrets are server-generated: client-supplied values
+	// never change them. Moving the trigger to webhook provisions both;
+	// moving away from it clears them so no stale slug stays triggerable.
+	patch := storage.WorkflowPatch{
 		Name:                req.Name,
 		Description:         req.Description,
 		TriggerType:         req.TriggerType,
-		WebhookSlug:         req.WebhookSlug,
-		WebhookSecret:       req.WebhookSecret,
 		Nodes:               req.Nodes,
 		Edges:               req.Edges,
 		ExposeAsTool:        req.ExposeAsTool,
@@ -374,7 +426,36 @@ func (s *Server) handlePatchWorkflow(w http.ResponseWriter, r *http.Request) {
 		IsActive:            req.IsActive,
 		ScheduleCron:        req.ScheduleCron,
 		ScheduleTimezone:    req.ScheduleTimezone,
-	})
+	}
+	if req.TriggerType != nil || req.WebhookSlug != nil || req.WebhookSecret != nil {
+		cur, err := s.deps.Workflows.Get(r.Context(), id, userID)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "not_found", "workflow not found")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "internal", "could not get workflow")
+			return
+		}
+		effTrigger := cur.TriggerType
+		if req.TriggerType != nil {
+			effTrigger = *req.TriggerType
+		}
+		switch {
+		case effTrigger == "webhook" && (cur.WebhookSlug == nil || strings.TrimSpace(*cur.WebhookSlug) == ""):
+			slug, secret, err := provisionWebhookTrigger()
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "could not generate webhook credentials")
+				return
+			}
+			patch.WebhookSlug, patch.WebhookSecret = &slug, &secret
+		case effTrigger != "webhook" && cur.WebhookSlug != nil:
+			empty := ""
+			patch.WebhookSlug, patch.WebhookSecret = &empty, &empty
+		}
+	}
+
+	updated, err := s.deps.Workflows.Update(r.Context(), id, userID, patch)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "workflow not found")
@@ -719,6 +800,65 @@ func (s *Server) handleDeleteWorkflowCredential(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleRegenerateWorkflowWebhook rotates a webhook workflow's secret; the
+// old secret stops working immediately. The slug (URL) is unchanged.
+func (s *Server) handleRegenerateWorkflowWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Workflows == nil {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "workflows not configured")
+		return
+	}
+	userID, _ := userIDFrom(r.Context())
+	wf, err := s.deps.Workflows.Get(r.Context(), r.PathValue("id"), userID)
+	if errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "workflow not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not load workflow")
+		return
+	}
+	if wf.TriggerType != "webhook" {
+		writeError(w, http.StatusBadRequest, "not_webhook", "workflow does not use a webhook trigger")
+		return
+	}
+	secret, err := newWebhookSecret()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not generate secret")
+		return
+	}
+	updated, err := s.deps.Workflows.Update(r.Context(), wf.ID, userID, storage.WorkflowPatch{WebhookSecret: &secret})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not rotate secret")
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkflowDTO(updated))
+}
+
+// backfillWebhookSecrets gives webhook workflows predating server-generated
+// secrets a generated one, so the public endpoint can require a secret while
+// the owner (who sees it in the workflow DTO/settings) can keep the webhook
+// working by sending it. Slugs are left untouched so existing URLs keep
+// working. Called from the scheduler tick; self-healing and cheap once done.
+func (s *Server) backfillWebhookSecrets(ctx context.Context) {
+	pending, err := s.deps.Workflows.ListWebhooksMissingSecret(ctx)
+	if err != nil {
+		s.deps.Log.Error("webhook secret backfill list", "err", err)
+		return
+	}
+	for _, wf := range pending {
+		secret, err := newWebhookSecret()
+		if err != nil {
+			s.deps.Log.Error("webhook secret backfill generate", "err", err)
+			return
+		}
+		if _, err := s.deps.Workflows.Update(ctx, wf.ID, wf.UserID, storage.WorkflowPatch{WebhookSecret: &secret}); err != nil {
+			s.deps.Log.Error("webhook secret backfill", "err", err, "workflow_id", wf.ID)
+		} else {
+			s.deps.Log.Info("webhook secret backfilled", "workflow_id", wf.ID, "user_id", wf.UserID)
+		}
+	}
+}
+
 // Public Webhook trigger endpoint: POST /api/webhooks/{slug} or GET /api/webhooks/{slug}
 func (s *Server) handlePublicWebhook(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Workflows == nil {
@@ -732,25 +872,37 @@ func (s *Server) handlePublicWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Per-IP throttling bounds slug enumeration and lookup load; it is
+	// charged before the lookup so unknown slugs cost the same as known
+	// ones (mirrors the routine-webhook endpoint).
+	if ok, retry := s.wfWebhookIPLimiter.Allow("ip|" + s.clientIP(r)); !ok {
+		s.rateLimited(w, retry)
+		return
+	}
+
 	wf, err := s.deps.Workflows.GetByWebhookSlug(r.Context(), slug)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "webhook not found or inactive")
 		return
 	}
 
-	// Verify secret if configured
-	if wf.WebhookSecret != "" {
-		providedSecret := r.Header.Get("X-Webhook-Secret")
-		if providedSecret == "" {
-			providedSecret = r.URL.Query().Get("secret")
-		}
-		if providedSecret == "" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-			providedSecret = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		}
-		if subtle.ConstantTimeCompare([]byte(providedSecret), []byte(wf.WebhookSecret)) != 1 {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid webhook secret")
-			return
-		}
+	// The secret is the only authentication and is required: a workflow
+	// without one (or a caller without it) never runs. It is accepted only
+	// in a header — never in the URL, which leaks into logs and referrers.
+	// Missing, unknown-slug and wrong-secret requests are indistinguishable.
+	providedSecret := r.Header.Get("X-Webhook-Secret")
+	if providedSecret == "" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		providedSecret = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	if wf.WebhookSecret == "" || subtle.ConstantTimeCompare([]byte(providedSecret), []byte(wf.WebhookSecret)) != 1 {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid webhook secret")
+		return
+	}
+	// Per-slug throttling only counts verified senders, so a stranger cannot
+	// burn a legitimate sender's quota with bad secrets.
+	if ok, retry := s.wfWebhookSlugLimiter.Allow("slug|" + wf.ID); !ok {
+		s.rateLimited(w, retry)
+		return
 	}
 
 	// A suspended owner or an exhausted budget refuses the trigger before any

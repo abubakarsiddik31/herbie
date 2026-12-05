@@ -758,3 +758,25 @@ func (s *Workflows) ClaimScheduled(ctx context.Context, id string, prev *time.Ti
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+// ListWebhooksMissingSecret returns webhook-triggered workflows whose secret
+// is empty, across users (the backfill is a system actor). The public
+// webhook endpoint requires a secret, so these get a generated one.
+func (s *Workflows) ListWebhooksMissingSecret(ctx context.Context) ([]Workflow, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+workflowColumns+` FROM workflows
+		 WHERE trigger_type = 'webhook' AND (webhook_secret IS NULL OR webhook_secret = '')`)
+	if err != nil {
+		return nil, fmt.Errorf("list webhooks missing secret: %w", err)
+	}
+	defer rows.Close()
+	var out []Workflow
+	for rows.Next() {
+		w, err := scanWorkflow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan webhook workflow: %w", err)
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
