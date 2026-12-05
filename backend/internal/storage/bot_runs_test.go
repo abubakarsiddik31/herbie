@@ -193,6 +193,16 @@ func TestBotRunsActiveAndLatest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create second: %v", err)
 	}
+	// Drain anything other tests left queued so the claim below is ours.
+	for {
+		c, err := store.ClaimNext(ctx)
+		if err != nil || c == nil {
+			t.Fatalf("claim second: %v %+v", err, c)
+		}
+		if c.ID == second.ID {
+			break
+		}
+	}
 	if err := store.SetWaitingApproval(ctx, second.ID); err != nil {
 		t.Fatalf("waiting approval: %v", err)
 	}
