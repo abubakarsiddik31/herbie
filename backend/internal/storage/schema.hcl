@@ -1375,7 +1375,7 @@ table "tool_audit_logs" {
   }
   column "user_id" {
     type = uuid
-    null = false
+    null = true
   }
   column "caller_type" {
     type = text
@@ -1424,16 +1424,27 @@ table "tool_audit_logs" {
     null    = false
     default = sql("now()")
   }
+  column "request_id" {
+    type    = text
+    null    = false
+    default = ""
+  }
   primary_key {
     columns = [column.id]
   }
   foreign_key "tool_audit_logs_user_id_fkey" {
     columns     = [column.user_id]
     ref_columns = [table.users.column.id]
-    on_delete   = CASCADE
+    on_delete   = SET_NULL
   }
   index "idx_tool_audit_logs_user" {
     columns = [column.user_id, column.created_at]
+  }
+  index "idx_tool_audit_logs_created" {
+    on {
+      column = column.created_at
+      desc   = true
+    }
   }
 }
 

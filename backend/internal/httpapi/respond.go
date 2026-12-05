@@ -13,7 +13,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
+	body := map[string]string{"code": code, "message": message}
+	if sw := findStatusWriter(w); sw != nil {
+		sw.errCode = code
+		if sw.requestID != "" {
+			body["requestId"] = sw.requestID
+		}
+	}
+	writeJSON(w, status, map[string]any{"error": body})
 }
 
 func decodeJSON(r *http.Request, v any) error {
