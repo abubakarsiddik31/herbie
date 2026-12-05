@@ -301,7 +301,13 @@ func TestBotRunRetriesExhaustedFailsAndAlertsOnce(t *testing.T) {
 	if calls, _, _, _, _ := e.agent.snapshot(); calls != 2 {
 		t.Fatalf("agent calls = %d, want 2 (1 try + 1 retry)", calls)
 	}
-	n := e.notifs.all()
+	// The run is marked failed before the alert is raised; wait for it.
+	var n []storage.BotNotification
+	for dl := time.Now().Add(2 * time.Second); time.Now().Before(dl); time.Sleep(2 * time.Millisecond) {
+		if n = e.notifs.all(); len(n) > 0 {
+			break
+		}
+	}
 	if len(n) != 1 || n[0].Kind != notifKindFailed || n[0].RunID != run.ID || n[0].UserID != "u-1" {
 		t.Fatalf("notifications = %+v", n)
 	}
