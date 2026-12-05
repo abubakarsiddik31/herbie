@@ -102,6 +102,20 @@ export function useRollbackWorkflow() {
   });
 }
 
+// useRegenerateWorkflowWebhook rotates a webhook workflow's secret; the old
+// secret stops working immediately, the slug (URL) stays the same.
+export function useRegenerateWorkflowWebhook() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<Workflow>(`/api/workflows/${id}/webhook/regenerate`, { method: "POST", json: {} }),
+    onSuccess: (_, id) => {
+      void queryClient.invalidateQueries({ queryKey: ["workflows"] });
+      void queryClient.invalidateQueries({ queryKey: ["workflows", id] });
+    },
+  });
+}
+
 export function useReplayWorkflowRun() {
   const queryClient = useQueryClient();
   return useMutation({

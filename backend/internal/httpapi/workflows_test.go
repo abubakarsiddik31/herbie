@@ -123,6 +123,16 @@ func (f *fakeWorkflowStore) ClaimScheduled(_ context.Context, id string, prev *t
 	return true, nil
 }
 
+func (f *fakeWorkflowStore) ListWebhooksMissingSecret(context.Context) ([]storage.Workflow, error) {
+	var out []storage.Workflow
+	for _, w := range f.workflows {
+		if w.TriggerType == "webhook" && w.WebhookSecret == "" {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeWorkflowStore) Get(_ context.Context, id, userID string) (storage.Workflow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -199,6 +209,17 @@ func (f *fakeWorkflowStore) Update(_ context.Context, id, userID string, patch s
 	}
 	if patch.ScheduleTimezone != nil {
 		w.ScheduleTimezone = *patch.ScheduleTimezone
+	}
+	if patch.WebhookSlug != nil {
+		// Mirror the store's NULLIF(''): clearing writes NULL.
+		if strings.TrimSpace(*patch.WebhookSlug) == "" {
+			w.WebhookSlug = nil
+		} else {
+			w.WebhookSlug = patch.WebhookSlug
+		}
+	}
+	if patch.WebhookSecret != nil {
+		w.WebhookSecret = *patch.WebhookSecret
 	}
 	if changed {
 		w.Version++
