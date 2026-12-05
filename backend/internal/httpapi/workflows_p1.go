@@ -1,0 +1,365 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/workflow"
+)
+
+const (
+	// scheduledRunTimeout bounds one cron-fired execution.
+	scheduledRunTimeout = 5 * time.Minute
+	// maxConcurrentScheduledRuns bounds simultaneous cron-fired executions.
+	maxConcurrentScheduledRuns = 4
+)
+
+// validatePatchedSchedule checks the schedule a PATCH would leave in effect:
+// when the resulting trigger is "schedule" the cron/timezone must parse. It
+// only reads the stored workflow when a schedule-relevant field is patched.
+func (s *Server) validatePatchedSchedule(ctx context.Context, id, userID string, trigger, cron, tz *string) error {
+	if trigger == nil && cron == nil && tz == nil {
+		return nil
+	}
+	cur, err := s.deps.Workflows.Get(ctx, id, userID)
+	if err != nil {
+		return err
+	}
+	effTrigger, effCron, effTZ := cur.TriggerType, cur.ScheduleCron, cur.ScheduleTimezone
+	if trigger != nil {
+		effTrigger = *trigger
+	}
+	if cron != nil {
+		effCron = *cron
+	}
+	if tz != nil {
+		effTZ = *tz
+	}
+	if effTrigger != "schedule" && (cron == nil || *cron == "") {
+		return nil
+	}
+	_, _, perr := workflow.ParseSchedule(effCron, effTZ)
+	return perr
+}
+
+// workflowEnv builds the execution environment shared by every non-streaming
+// run entry point (replay, cron).
+func (s *Server) workflowEnv(userID string) *workflow.ExecutionEnvironment {
+	return &workflow.ExecutionEnvironment{
+		HTTPClient:        workflow.NewSafeHTTPClient(s.deps.Cfg.ToolAllowPrivateHosts, 30*time.Second),
+		AllowPrivateHosts: s.deps.Cfg.ToolAllowPrivateHosts,
+		UserID:            userID,
+		ModelResolver:     s.meteredResolver(userID, true),
+	}
+}
+
+// runStoredWorkflow executes the given graph to completion, persisting a run
+// record (and an audit row) tagged with its source, graph version and
+// replay lineage. It returns the finished run.
+func (s *Server) runStoredWorkflow(ctx context.Context, wf storage.Workflow, nodesRaw, edgesRaw json.RawMessage,
+	version int, input any, source string, replayOf *string) (storage.WorkflowRun, error) {
+	nodes, edges, err := workflow.ParseWorkflowGraph(nodesRaw, edgesRaw)
+	if err != nil {
+		return storage.WorkflowRun{}, fmt.Errorf("parse graph: %w", err)
+	}
+	inputBytes, _ := json.Marshal(input)
+	rec, err := s.deps.Workflows.CreateRun(ctx, storage.WorkflowRun{
+		WorkflowID:      wf.ID,
+		UserID:          wf.UserID,
+		Status:          "running",
+		TriggerSource:   source,
+		InputData:       inputBytes,
+		WorkflowVersion: version,
+		ReplayOf:        replayOf,
+	})
+	if err != nil {
+		return storage.WorkflowRun{}, fmt.Errorf("record run start: %w", err)
+	}
+
+	res, _ := workflow.NewEngine(nil).Execute(ctx, nodes, edges, workflow.RunOptions{
+		WorkflowID:    wf.ID,
+		RunID:         rec.ID,
+		UserID:        wf.UserID,
+		TriggerSource: source,
+		InputData:     input,
+		Credentials:   s.resolveWorkflowCredentials(ctx, wf.UserID),
+		Env:           s.workflowEnv(wf.UserID),
+	})
+
+	outBytes, _ := json.Marshal(res.Output)
+	nodeResBytes, _ := json.Marshal(res.NodeResults)
+	var errStr *string
+	if res.Error != "" {
+		errStr = &res.Error
+	}
+	final := rec
+	final.Status = res.Status
+	final.OutputData = outBytes
+	final.NodeResults = nodeResBytes
+	final.Error = errStr
+	final.DurationMs = res.DurationMs
+	// Persist with a context that survives a cancelled caller so a run that
+	// was cut short is still recorded as failed.
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_ = s.deps.Workflows.UpdateRun(pctx, final)
+
+	if s.deps.Audits != nil {
+		_ = s.deps.Audits.RecordToolAudit(pctx, storage.ToolAuditLog{
+			UserID:       wf.UserID,
+			CallerType:   "workflow",
+			CallerID:     wf.ID,
+			ToolName:     wf.Name,
+			Action:       "run",
+			InputSummary: fmt.Sprintf("[%s] %v", source, input),
+			Status:       res.Status,
+			Error:        errStr,
+			DurationMs:   res.DurationMs,
+			CreatedAt:    time.Now(),
+		})
+	}
+	return final, nil
+}
+
+// --- versions ---------------------------------------------------------
+
+type workflowVersionDTO struct {
+	Version   int             `json:"version"`
+	Name      string          `json:"name"`
+	Note      string          `json:"note"`
+	Nodes     json.RawMessage `json:"nodes,omitempty"`
+	Edges     json.RawMessage `json:"edges,omitempty"`
+	CreatedAt string          `json:"createdAt"`
+}
+
+func toWorkflowVersionDTO(v storage.WorkflowVersion) workflowVersionDTO {
+	return workflowVersionDTO{
+		Version: v.Version, Name: v.Name, Note: v.Note, Nodes: v.Nodes, Edges: v.Edges,
+		CreatedAt: v.CreatedAt.UTC().Format(timeRFC3339),
+	}
+}
+
+func (s *Server) handleListWorkflowVersions(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Workflows == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"versions": []workflowVersionDTO{}})
+		return
+	}
+	userID, _ := userIDFrom(r.Context())
+	versions, err := s.deps.Workflows.ListVersions(r.Context(), r.PathValue("id"), userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not list versions")
+		return
+	}
+	out := make([]workflowVersionDTO, len(versions))
+	for i, v := range versions {
+		out[i] = toWorkflowVersionDTO(v)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"versions": out})
+}
+
+func (s *Server) handleGetWorkflowVersion(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Workflows == nil {
+		writeError(w, http.StatusNotFound, "not_found", "version not found")
+		return
+	}
+	userID, _ := userIDFrom(r.Context())
+	n, err := strconv.Atoi(r.PathValue("version"))
+	if err != nil || n < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "version must be a positive integer")
+		return
+	}
+	v, err := s.deps.Workflows.GetVersion(r.Context(), r.PathValue("id"), userID, n)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "version not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal", "could not get version")
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkflowVersionDTO(v))
+}
+
+// handleRollbackWorkflow restores a past graph as a new version.
+func (s *Server) handleRollbackWorkflow(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Workflows == nil {
+		writeError(w, http.StatusNotFound, "not_found", "workflow not found")
+		return
+	}
+	userID, _ := userIDFrom(r.Context())
+	var req struct {
+		Version int `json:"version"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.Version < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "version must be a positive integer")
+		return
+	}
+	wf, err := s.deps.Workflows.Rollback(r.Context(), r.PathValue("id"), userID, req.Version)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "workflow or version not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal", "could not roll back workflow")
+		return
+	}
+	writeJSON(w, http.StatusOK, toWorkflowDTO(wf))
+}
+
+// --- replay -----------------------------------------------------------
+
+// handleReplayWorkflowRun re-executes a past run with its original input.
+// By default it uses the workflow's current graph; with
+// {"useRunVersion": true} it runs the graph version the original run used.
+func (s *Server) handleReplayWorkflowRun(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Workflows == nil {
+		writeError(w, http.StatusNotFound, "not_found", "workflow not found")
+		return
+	}
+	userID, _ := userIDFrom(r.Context())
+	var req struct {
+		UseRunVersion bool `json:"useRunVersion"`
+	}
+	_ = decodeJSON(r, &req)
+
+	wf, err := s.deps.Workflows.Get(r.Context(), r.PathValue("id"), userID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "workflow not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal", "could not get workflow")
+		return
+	}
+	orig, err := s.deps.Workflows.GetRun(r.Context(), r.PathValue("runId"), userID)
+	if err != nil || orig.WorkflowID != wf.ID {
+		writeError(w, http.StatusNotFound, "not_found", "run not found")
+		return
+	}
+
+	nodesRaw, edgesRaw, version := wf.Nodes, wf.Edges, wf.Version
+	if req.UseRunVersion {
+		if orig.WorkflowVersion < 1 {
+			writeError(w, http.StatusConflict, "version_unknown", "the original run did not record a graph version")
+			return
+		}
+		v, verr := s.deps.Workflows.GetVersion(r.Context(), wf.ID, userID, orig.WorkflowVersion)
+		if verr != nil {
+			if errors.Is(verr, storage.ErrNotFound) {
+				writeError(w, http.StatusGone, "version_pruned", "the original run's graph version is no longer retained")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "internal", "could not load run version")
+			return
+		}
+		nodesRaw, edgesRaw, version = v.Nodes, v.Edges, v.Version
+	}
+
+	var input any
+	if len(orig.InputData) > 0 {
+		_ = json.Unmarshal(orig.InputData, &input)
+	}
+	if input == nil {
+		input = map[string]any{}
+	}
+	origID := orig.ID
+	run, err := s.runStoredWorkflow(r.Context(), wf, nodesRaw, edgesRaw, version, input, "replay", &origID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not replay run")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": toWorkflowRunDTO(run)})
+}
+
+// --- cron scheduler ---------------------------------------------------
+
+// dueScheduledWorkflows picks the workflows whose next occurrence (after the
+// last fire, or creation) has passed. Unparseable schedules are skipped.
+func dueScheduledWorkflows(list []storage.Workflow, now time.Time) []storage.Workflow {
+	var due []storage.Workflow
+	for _, wf := range list {
+		if !wf.IsActive || wf.TriggerType != "schedule" || strings.TrimSpace(wf.ScheduleCron) == "" {
+			continue
+		}
+		last := wf.CreatedAt
+		if wf.LastScheduledAt != nil {
+			last = *wf.LastScheduledAt
+		}
+		if workflow.IsDue(wf.ScheduleCron, wf.ScheduleTimezone, last, now) {
+			due = append(due, wf)
+		}
+	}
+	return due
+}
+
+// StartWorkflowScheduler fires active "schedule" workflows on their cron.
+// It stops with parent. Missed occurrences (server down) collapse into one
+// catch-up fire. No-op without a workflow store.
+func (s *Server) StartWorkflowScheduler(parent context.Context) {
+	if s.deps.Workflows == nil {
+		return
+	}
+	tick := s.deps.Cfg.WorkflowSchedulerTickInterval
+	if tick <= 0 {
+		tick = 30 * time.Second
+	}
+	sem := make(chan struct{}, maxConcurrentScheduledRuns)
+	go func() {
+		t := time.NewTicker(tick)
+		defer t.Stop()
+		for {
+			select {
+			case <-parent.Done():
+				return
+			case <-t.C:
+			}
+			s.fireDueWorkflows(parent, time.Now(), sem)
+		}
+	}()
+}
+
+// fireDueWorkflows claims and launches every due scheduled workflow. The
+// claim is a compare-and-swap on last_scheduled_at, so only one server
+// instance runs each occurrence.
+func (s *Server) fireDueWorkflows(ctx context.Context, now time.Time, sem chan struct{}) {
+	list, err := s.deps.Workflows.ListScheduled(ctx)
+	if err != nil {
+		s.deps.Log.Error("workflow schedule list", "err", err)
+		return
+	}
+	for _, wf := range dueScheduledWorkflows(list, now) {
+		ok, err := s.deps.Workflows.ClaimScheduled(ctx, wf.ID, wf.LastScheduledAt, now)
+		if err != nil {
+			s.deps.Log.Error("workflow schedule claim", "err", err, "workflow_id", wf.ID)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		go func(wf storage.Workflow) {
+			defer func() { <-sem }()
+			rctx, cancel := context.WithTimeout(ctx, scheduledRunTimeout)
+			defer cancel()
+			input := map[string]any{
+				"scheduledAt": now.UTC().Format(timeRFC3339),
+				"schedule":    wf.ScheduleCron,
+				"timezone":    wf.ScheduleTimezone,
+			}
+			if _, err := s.runStoredWorkflow(rctx, wf, wf.Nodes, wf.Edges, wf.Version, input, "schedule", nil); err != nil {
+				s.deps.Log.Error("workflow scheduled run", "err", err, "workflow_id", wf.ID)
+			}
+		}(wf)
+	}
+}

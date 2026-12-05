@@ -159,3 +159,71 @@ func TestWorkflowsCRUDPersistence(t *testing.T) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
+
+func TestWorkflowVersionsRollbackAndPrune(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	userID := testUser(t, ctx, "workflow-versions@test.dev")
+	if _, err := pool.Exec(ctx, `DELETE FROM workflows WHERE user_id = $1`, userID); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	store := NewWorkflows(pool).WithMaxVersions(3)
+
+	wf, err := store.Create(ctx, Workflow{UserID: userID, Name: "v", Nodes: json.RawMessage(`[{"id":"a"}]`)})
+	if err != nil || wf.Version != 1 {
+		t.Fatalf("create: %v %+v", err, wf)
+	}
+	// Same graph, different key order/whitespace: no new version.
+	same := json.RawMessage(`[ {"id":"a"} ]`)
+	if wf, err = store.Update(ctx, wf.ID, userID, WorkflowPatch{Nodes: &same}); err != nil || wf.Version != 1 {
+		t.Fatalf("identical save bumped version: %v %d", err, wf.Version)
+	}
+	for _, g := range []string{`[{"id":"b"}]`, `[{"id":"c"}]`, `[{"id":"d"}]`} {
+		raw := json.RawMessage(g)
+		if wf, err = store.Update(ctx, wf.ID, userID, WorkflowPatch{Nodes: &raw}); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+	}
+	if wf.Version != 4 {
+		t.Fatalf("version = %d, want 4", wf.Version)
+	}
+	vs, err := store.ListVersions(ctx, wf.ID, userID)
+	if err != nil || len(vs) != 3 || vs[0].Version != 4 || vs[2].Version != 2 {
+		t.Fatalf("retention cap 3 should keep v4..v2, got %+v (%v)", vs, err)
+	}
+	if _, err := store.GetVersion(ctx, wf.ID, userID, 1); err != ErrNotFound {
+		t.Fatalf("pruned v1 should be gone: %v", err)
+	}
+
+	rolled, err := store.Rollback(ctx, wf.ID, userID, 2)
+	if err != nil || rolled.Version != 5 || string(rolled.Nodes) != `[{"id": "b"}]` {
+		t.Fatalf("rollback: %v %+v", err, rolled)
+	}
+	if _, err := store.GetVersion(ctx, wf.ID, "00000000-0000-0000-0000-000000000000", 5); err != ErrNotFound {
+		t.Fatalf("other user must not read versions: %v", err)
+	}
+}
+
+func TestWorkflowScheduleClaimIsExclusive(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	userID := testUser(t, ctx, "workflow-sched@test.dev")
+	if _, err := pool.Exec(ctx, `DELETE FROM workflows WHERE user_id = $1`, userID); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	store := NewWorkflows(pool)
+	wf, err := store.Create(ctx, Workflow{UserID: userID, Name: "s", TriggerType: "schedule", ScheduleCron: "* * * * *", IsActive: true})
+	if err != nil || wf.LastScheduledAt == nil {
+		t.Fatalf("create: %v %+v", err, wf)
+	}
+	list, err := store.ListScheduled(ctx)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("list scheduled: %v %d", err, len(list))
+	}
+	now := time.Now()
+	first, _ := store.ClaimScheduled(ctx, wf.ID, wf.LastScheduledAt, now)
+	second, _ := store.ClaimScheduled(ctx, wf.ID, wf.LastScheduledAt, now.Add(time.Second))
+	if !first || second {
+		t.Fatalf("claim first=%v second=%v, want true/false", first, second)
+	}
+}

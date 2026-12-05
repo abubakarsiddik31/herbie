@@ -1382,6 +1382,25 @@ table "workflows" {
     null    = false
     default = sql("now()")
   }
+  column "schedule_cron" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "schedule_timezone" {
+    type    = text
+    null    = false
+    default = "UTC"
+  }
+  column "last_scheduled_at" {
+    type = timestamptz
+    null = true
+  }
+  column "version" {
+    type    = integer
+    null    = false
+    default = 1
+  }
   primary_key {
     columns = [column.id]
   }
@@ -1402,6 +1421,54 @@ table "workflows" {
       column = column.updated_at
       desc   = true
     }
+  }
+  index "idx_workflows_scheduled" {
+    columns = [column.trigger_type]
+    where   = sql("is_active = true AND trigger_type = 'schedule'")
+  }
+}
+
+table "workflow_versions" {
+  schema = schema.public
+  column "workflow_id" {
+    type = uuid
+    null = false
+  }
+  column "version" {
+    type = integer
+    null = false
+  }
+  column "name" {
+    type = text
+    null = false
+  }
+  column "nodes" {
+    type    = jsonb
+    null    = false
+    default = sql("'[]'::jsonb")
+  }
+  column "edges" {
+    type    = jsonb
+    null    = false
+    default = sql("'[]'::jsonb")
+  }
+  column "note" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.workflow_id, column.version]
+  }
+  foreign_key "workflow_versions_workflow_id_fkey" {
+    columns     = [column.workflow_id]
+    ref_columns = [table.workflows.column.id]
+    on_delete   = CASCADE
   }
 }
 
@@ -1463,8 +1530,22 @@ table "workflow_runs" {
     type = timestamptz
     null = true
   }
+  column "workflow_version" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+  column "replay_of" {
+    type = uuid
+    null = true
+  }
   primary_key {
     columns = [column.id]
+  }
+  foreign_key "workflow_runs_replay_of_fkey" {
+    columns     = [column.replay_of]
+    ref_columns = [column.id]
+    on_delete   = SET_NULL
   }
   foreign_key "workflow_runs_workflow_id_fkey" {
     columns     = [column.workflow_id]

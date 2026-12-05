@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Copy, Settings2, ShieldCheck } from "lucide-react";
+import { Copy, History, Settings2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { useRollbackWorkflow, useWorkflowVersions } from "./useWorkflows";
 import type { Workflow } from "@/lib/types";
 
 interface WorkflowSettingsDialogProps {
@@ -39,6 +40,27 @@ export function WorkflowSettingsDialog({
   const [toolDescription, setToolDescription] = useState(workflow.toolDescription || "");
   const [toolRequireApproval, setToolRequireApproval] = useState(workflow.toolRequireApproval ?? true);
 
+  const [scheduleCron, setScheduleCron] = useState(workflow.scheduleCron || "");
+  const [scheduleTimezone, setScheduleTimezone] = useState(
+    workflow.scheduleTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+  );
+  const { data: versions } = useWorkflowVersions(workflow.id, open);
+  const rollback = useRollbackWorkflow();
+
+  function handleRollback(version: number) {
+    if (!window.confirm(`Restore the graph from v${version}? This creates a new version; nothing is lost.`)) return;
+    rollback.mutate(
+      { id: workflow.id, version },
+      {
+        onSuccess: () => {
+          toast.success(`Restored v${version}`);
+          onOpenChange(false);
+        },
+        onError: (err) => toast.error(err instanceof Error ? err.message : "Rollback failed"),
+      },
+    );
+  }
+
   const apiBase = window.location.origin;
   const webhookUrl = webhookSlug ? `${apiBase}/api/webhooks/${webhookSlug}` : "";
 
@@ -53,6 +75,10 @@ export function WorkflowSettingsDialog({
       toast.error("Workflow name is required");
       return;
     }
+    if (triggerType === "schedule" && !scheduleCron.trim()) {
+      toast.error("Enter a cron schedule, e.g. 0 9 * * 1-5");
+      return;
+    }
     const cleanSlug = webhookSlug.trim() ? webhookSlug.trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-") : null;
     onSave({
       name: name.trim(),
@@ -65,6 +91,9 @@ export function WorkflowSettingsDialog({
       toolName: toolName.trim(),
       toolDescription: toolDescription.trim(),
       toolRequireApproval,
+      ...(triggerType === "schedule"
+        ? { scheduleCron: scheduleCron.trim(), scheduleTimezone: scheduleTimezone.trim() || "UTC" }
+        : {}),
     });
     onOpenChange(false);
   }
@@ -115,6 +144,7 @@ export function WorkflowSettingsDialog({
             >
               <option value="manual">Manual Execution</option>
               <option value="webhook">Incoming Webhook</option>
+              <option value="schedule">Schedule (cron)</option>
               <option value="chat_agent">Chat Agent Tool</option>
             </select>
           </div>
@@ -128,6 +158,36 @@ export function WorkflowSettingsDialog({
             </div>
             <Switch checked={isActive} onCheckedChange={setIsActive} />
           </div>
+
+          {triggerType === "schedule" && (
+            <div className="space-y-3 rounded-lg border border-border p-3">
+              <p className="font-semibold text-foreground">Schedule</p>
+              <div className="space-y-1">
+                <Label htmlFor="wf-cron" className="text-xs">Cron (minute hour day month weekday)</Label>
+                <Input
+                  id="wf-cron"
+                  value={scheduleCron}
+                  onChange={(e) => setScheduleCron(e.target.value)}
+                  placeholder="0 9 * * 1-5"
+                  className="h-8 font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="wf-tz" className="text-xs">Timezone (IANA)</Label>
+                <Input
+                  id="wf-tz"
+                  value={scheduleTimezone}
+                  onChange={(e) => setScheduleTimezone(e.target.value)}
+                  placeholder="UTC"
+                  className="h-8 font-mono text-xs"
+                />
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                Fires only while the workflow is Active. Minimum interval is 1 minute.
+                {workflow.nextRunAt ? ` Next run: ${new Date(workflow.nextRunAt).toLocaleString()}.` : ""}
+              </p>
+            </div>
+          )}
 
           {/* Webhook Configuration */}
           <div className="space-y-3 rounded-lg border border-border p-3">
@@ -220,6 +280,41 @@ export function WorkflowSettingsDialog({
               </>
             )}
           </div>
+
+          {versions && versions.length > 0 && (
+            <div className="space-y-2 rounded-lg border border-border p-3" data-testid="version-history">
+              <p className="flex items-center gap-1.5 font-semibold text-foreground">
+                <History className="size-3.5" />
+                Version history
+              </p>
+              <ul className="max-h-36 space-y-1 overflow-y-auto">
+                {versions.map((v) => (
+                  <li key={v.version} className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="min-w-0 truncate">
+                      <span className="font-mono font-semibold">v{v.version}</span>
+                      <span className="text-muted-foreground">
+                        {" "}· {new Date(v.createdAt).toLocaleString()}
+                        {v.note ? ` · ${v.note}` : ""}
+                      </span>
+                    </span>
+                    {v.version === workflow.version ? (
+                      <span className="shrink-0 text-[10px] text-muted-foreground">current</span>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 shrink-0 px-2 text-[10px]"
+                        disabled={rollback.isPending}
+                        onClick={() => handleRollback(v.version)}
+                      >
+                        Restore
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         <DialogFooter>

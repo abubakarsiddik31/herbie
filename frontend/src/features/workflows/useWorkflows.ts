@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
-import type { ToolAuditLog, ToolOAuthProvider, Workflow, WorkflowCredential, WorkflowRun } from "@/lib/types";
+import type { ToolAuditLog, ToolOAuthProvider, Workflow, WorkflowCredential, WorkflowRun, WorkflowVersion } from "@/lib/types";
 
 export function useWorkflows() {
   return useQuery({
@@ -74,6 +74,45 @@ export function useWorkflowRuns(workflowId: string | undefined) {
       return data.runs ?? [];
     },
     enabled: Boolean(workflowId),
+  });
+}
+
+export function useWorkflowVersions(workflowId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ["workflows", workflowId, "versions"],
+    queryFn: async () => {
+      if (!workflowId) return [];
+      const data = await apiFetch<{ versions: WorkflowVersion[] }>(`/api/workflows/${workflowId}/versions`);
+      return data.versions ?? [];
+    },
+    enabled: Boolean(workflowId) && enabled,
+  });
+}
+
+export function useRollbackWorkflow() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, version }: { id: string; version: number }) =>
+      apiFetch<Workflow>(`/api/workflows/${id}/rollback`, { method: "POST", json: { version } }),
+    onSuccess: (_, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["workflows"] });
+      void queryClient.invalidateQueries({ queryKey: ["workflows", vars.id] });
+      void queryClient.invalidateQueries({ queryKey: ["workflows", vars.id, "versions"] });
+    },
+  });
+}
+
+export function useReplayWorkflowRun() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ workflowId, runId, useRunVersion }: { workflowId: string; runId: string; useRunVersion: boolean }) =>
+      apiFetch<{ run: WorkflowRun }>(`/api/workflows/${workflowId}/runs/${runId}/replay`, {
+        method: "POST",
+        json: { useRunVersion },
+      }),
+    onSuccess: (_, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ["workflows", vars.workflowId, "runs"] });
+    },
   });
 }
 

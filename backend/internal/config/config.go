@@ -114,6 +114,13 @@ type Config struct {
 	BotRoutineTickInterval time.Duration
 	MaxRoutinesPerBot      int
 
+	// Workflow scheduler: fires active workflows whose trigger is a cron
+	// schedule. TickInterval is how often due schedules are checked;
+	// MaxWorkflowVersions caps the retained version history per workflow.
+	WorkflowSchedulerEnabled      bool
+	WorkflowSchedulerTickInterval time.Duration
+	MaxWorkflowVersions           int
+
 	// BotFileMaxBytes caps the per-call content size of a bot's write_file
 	// tool (the persistent per-bot workspace).
 	BotFileMaxBytes int
@@ -313,6 +320,20 @@ func Load() (Config, error) {
 	}
 	if routineTickMs <= 0 {
 		routineTickMs = 30000
+	}
+	wfTickMs, err := envInt("WORKFLOW_SCHEDULER_TICK_MS", 30000)
+	if err != nil {
+		return Config{}, err
+	}
+	if wfTickMs <= 0 {
+		wfTickMs = 30000
+	}
+	maxWfVersions, err := envInt("MAX_WORKFLOW_VERSIONS", 100)
+	if err != nil {
+		return Config{}, err
+	}
+	if maxWfVersions <= 0 {
+		maxWfVersions = 100
 	}
 	maxRoutines, err := envInt("MAX_ROUTINES_PER_BOT", 10)
 	if err != nil {
@@ -579,7 +600,11 @@ func Load() (Config, error) {
 
 		BotRoutineTickInterval: time.Duration(routineTickMs) * time.Millisecond,
 		MaxRoutinesPerBot:      maxRoutines,
-		BotFileMaxBytes:        botFileMaxBytes,
+
+		WorkflowSchedulerEnabled:      envBool("WORKFLOW_SCHEDULER_ENABLED", true),
+		WorkflowSchedulerTickInterval: time.Duration(wfTickMs) * time.Millisecond,
+		MaxWorkflowVersions:           maxWfVersions,
+		BotFileMaxBytes:               botFileMaxBytes,
 
 		RAG: RAGConfig{
 			Enabled:                   envBool("RAG_ENABLED", false),
