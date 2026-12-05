@@ -387,6 +387,8 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("PUT /api/connectors/digest", s.handlePutDigest)
 	authed.HandleFunc("DELETE /api/connectors/digest", s.handleDeleteDigest)
 	authed.HandleFunc("POST /api/connectors/digest/run", s.handleRunDigest)
+	authed.HandleFunc("GET /api/bot-templates", s.handleListBotTemplates)
+	authed.HandleFunc("POST /api/bot-templates/{id}/instantiate", s.handleInstantiateBotTemplate)
 	authed.HandleFunc("GET /api/bots", s.handleListBots)
 	authed.HandleFunc("POST /api/bots", s.handleCreateBot)
 	authed.HandleFunc("GET /api/bots/{id}", s.handleGetBot)

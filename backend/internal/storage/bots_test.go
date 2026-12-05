@@ -85,6 +85,54 @@ func TestBotsCRUD(t *testing.T) {
 	}
 }
 
+func TestBotsTemplateUniquePerUser(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	user, err := NewUsers(pool).Create(ctx, "bots-template@test.dev", "hash")
+	if errors.Is(err, auth.ErrEmailTaken) {
+		user, err = NewUsers(pool).ByEmail(ctx, "bots-template@test.dev") // keep the test re-runnable
+	}
+	if err != nil {
+		t.Fatalf("user setup: %v", err)
+	}
+	store := NewBots(pool)
+	const tpl = "tpl-unique-test"
+	if old, err := store.GetByTemplate(ctx, user.ID, tpl); err == nil {
+		_ = store.Delete(ctx, user.ID, old.ID)
+	}
+	if _, err := store.GetByTemplate(ctx, user.ID, tpl); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want ErrNotFound before create, got %v", err)
+	}
+	first, err := store.Create(ctx, Bot{UserID: user.ID, Name: "From template", TemplateID: tpl})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	defer func() { _ = store.Delete(ctx, user.ID, first.ID) }()
+	if _, err := store.Create(ctx, Bot{UserID: user.ID, Name: "Again", TemplateID: tpl}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("second create: want ErrDuplicate, got %v", err)
+	}
+	// Hand-made bots (empty template id) are never constrained.
+	for i := 0; i < 2; i++ {
+		b, err := store.Create(ctx, Bot{UserID: user.ID, Name: "Plain"})
+		if err != nil {
+			t.Fatalf("plain create %d: %v", i, err)
+		}
+		defer func() { _ = store.Delete(ctx, user.ID, b.ID) }()
+	}
+	got, err := store.GetByTemplate(ctx, user.ID, tpl)
+	if err != nil || got.ID != first.ID || got.TemplateID != tpl {
+		t.Fatalf("get by template: %v %+v", err, got)
+	}
+	// Archived bots are still found, so re-instantiating cannot duplicate.
+	archived := true
+	if _, err := store.Update(ctx, user.ID, first.ID, BotPatch{IsArchived: &archived}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = store.GetByTemplate(ctx, user.ID, tpl); err != nil || !got.IsArchived {
+		t.Fatalf("archived lookup: %v %+v", err, got)
+	}
+}
+
 func TestBotMemoriesCRUD(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
