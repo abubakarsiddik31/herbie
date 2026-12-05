@@ -23,8 +23,12 @@ const HEALTH_PATH: &str = "/healthz";
 /// Blocking probe; call from a worker thread only.
 pub fn probe(server: &ServerUrl) -> bool {
     // The updater plugin installs the process-global crypto provider on
-    // demand; do the same so https probes work standalone.
+    // demand; do the same so https probes work standalone. Ring is the
+    // provider the updater compiles in; `default_provider` is deprecated
+    // (no post-quantum algorithms) and switching providers is a
+    // release-engineering decision, so stay in parity for now.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     let client = match reqwest::blocking::Client::builder()

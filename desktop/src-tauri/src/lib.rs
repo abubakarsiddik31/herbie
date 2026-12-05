@@ -320,7 +320,9 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    if let Err(e) = app.run(|app, event| {
+    // `App::run` does not return: the event loop owns the thread until exit,
+    // so there is no Result to handle here. Startup failures above exit(1).
+    app.run(|app, event| {
         match event {
             tauri::RunEvent::WindowEvent {
                 label,
@@ -339,8 +341,5 @@ pub fn run() {
             }
             _ => {}
         }
-    }) {
-        eprintln!("herbie desktop failed to start: {e}");
-        std::process::exit(1);
-    }
+    });
 }

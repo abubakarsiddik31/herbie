@@ -7,7 +7,7 @@
 
 // Aliased: the `notify` command function below shares its name with the module.
 use crate::notify as notifications;
-use crate::{connectivity, navigate, state::AppState};
+use crate::{connectivity, state::AppState};
 use herbie_desktop_core::{
     nav::is_local_app_url,
     notify::NotificationRequest,
