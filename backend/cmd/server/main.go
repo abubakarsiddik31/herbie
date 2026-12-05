@@ -31,6 +31,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/weaviate"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
+	"github.com/abubakarsiddik31/golem/model"
 	"github.com/abubakarsiddik31/golem/pdfextract"
 )
 
@@ -130,6 +131,7 @@ func main() {
 		Gemini: cfg.GeminiAPIKey, GeminiBaseURL: cfg.GeminiBaseURL,
 		OpenAI: cfg.OpenAIAPIKey, OpenAIBaseURL: cfg.OpenAIBaseURL,
 		Anthropic: cfg.AnthropicAPIKey, AnthropicBaseURL: cfg.AnthropicBaseURL,
+		OpenAIReplayReasoning: cfg.OpenAIReplayReasoning,
 	}
 	registry := chat.NewModelRegistry(modelKeys)
 	agent, err := chat.New(registry, golem.UsageLimit{Requests: 25, TotalTokens: 300_000}, chat.ToolEnv{
@@ -328,6 +330,41 @@ func main() {
 		metrics.RegisterQueueDepth(storage.NewBotRuns(pool).CountQueued, 5*time.Second, 2*time.Second)
 		go refreshReadiness(ctx, readyChecker, 15*time.Second)
 	}
+
+	// Optional golem seams: moderation guards (off unless enabled with
+	// patterns), tool search for large catalogs, and the SummarizeHistory net.
+	agentOpts := chat.AgentOptions{
+		ToolSearchThreshold: cfg.ToolSearchThreshold,
+		ToolSearchLimit:     cfg.ToolSearchLimit,
+	}
+	if cfg.ModerationEnabled {
+		mod, err := chat.NewPatternModeration(cfg.ModerationPatterns)
+		if err != nil {
+			log.Error("moderation", "err", err)
+			os.Exit(1)
+		}
+		if mod == nil {
+			log.Warn("MODERATION_ENABLED is set but MODERATION_BLOCKED_PATTERNS is empty; moderation stays off")
+		}
+		agentOpts.Moderation = mod
+	}
+	if compactor != nil {
+		usageStore := storage.NewUsage(pool)
+		agentOpts.Compaction = compactor
+		agentOpts.CompactionMeter = func(ctx context.Context, userID, convID string, u model.Usage) {
+			cm := compactor.ModelName()
+			ev := storage.UsageEvent{
+				UserID: userID, Kind: "compaction", Model: cm,
+				InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+				CostMicros: rates.RatesFor(cm).ChatCostMicros(u.InputTokens, u.OutputTokens),
+			}
+			if convID != "" {
+				ev.ConversationID = &convID
+			}
+			_ = usageStore.Add(ctx, ev)
+		}
+	}
+	agent.Configure(agentOpts)
 
 	botSrv, handler := httpapi.NewServerWithRunner(httpapi.ServerDeps{
 		Cfg:              cfg,

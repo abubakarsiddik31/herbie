@@ -223,6 +223,9 @@ func (s *Service) index(ctx context.Context, key, userID, documentID, docTitle, 
 		}
 	}
 	if !hasText {
+		if info.Unreadable > 0 && imageFormat(mime) != "" {
+			return 0, usage, permanent(fmt.Errorf("%q is an image and OCR is unavailable: set OCR_MODEL to a vision model to index images", docTitle))
+		}
 		if info.Unreadable > 0 {
 			return 0, usage, permanent(fmt.Errorf("%q is a scanned PDF (%d pages without a text layer) and OCR is unavailable: set OCR_MODEL to a vision model to index scans", docTitle, info.Unreadable))
 		}
@@ -418,6 +421,15 @@ func ProjectObjectKey(userID, projectID, documentID, filename string) string {
 		filename = filename[:maxKeyBytes]
 	}
 	return userID + "/projects/" + projectID + "/" + documentID + "/" + filename
+}
+
+// ConversationObjectKey builds the object key for a chat attachment:
+// userID/conversations/conversationID/documentID/filename.
+func ConversationObjectKey(userID, conversationID, documentID, filename string) string {
+	if len(filename) > maxKeyBytes {
+		filename = filename[:maxKeyBytes]
+	}
+	return userID + "/conversations/" + conversationID + "/" + documentID + "/" + filename
 }
 
 // DocumentObjectKey builds the folder-structured object key for global documents:

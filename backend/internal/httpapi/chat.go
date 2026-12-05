@@ -531,8 +531,8 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 		UserID:         userID,
 		ConversationID: convID,
 		Search:         s.searchDeps(userID, convID, projectID, sources, sourcesMu),
-		ListDocs:       s.listDocsDeps(userID, projectID),
-		ReadDoc:        s.readDocDeps(userID, projectID, sources, sourcesMu),
+		ListDocs:       s.listDocsDeps(userID, projectID, convID),
+		ReadDoc:        s.readDocDeps(userID, projectID, convID, sources, sourcesMu),
 		RecordSearch:   s.recordSearchFunc(userID, convID),
 		AddWebSources:  s.webSourcesDeps(sources, sourcesMu),
 	}
@@ -548,7 +548,7 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 }
 
 // maybeCompact trims a hot history into its recent window and folds the
-// older span's summary into the run instructions (ephemeral: history rows
+// older span's summary into the run as background context (golem prompt-context, user-role) (ephemeral: history rows
 // and role alternation are untouched). The summarizer spend is metered as
 // a `compaction` usage event priced from the rate table. Fail-open: a nil
 // compactor, a cool history, or a model failure returns inputs unchanged.
@@ -568,10 +568,8 @@ func (s *Server) maybeCompact(ctx context.Context, userID, convID string, spec c
 				if diff := len(path) - len(history); (diff == 0 || diff == 1) && historyMatchesPrefix(path, history) {
 					if idx := rowOnPath(path, *sum.ThroughID); idx >= 0 && idx+1 <= len(history) {
 						history = append([]model.Message(nil), history[idx+1:]...)
-						if spec.SystemPrompt == "" {
-							spec.SystemPrompt = chat.DefaultSystemPrompt
-						}
-						spec.SystemPrompt += "\n\n[Persisted conversation summary — earlier turns]\n" + sum.Text
+						spec.ContextNotes = append(append([]string(nil), spec.ContextNotes...),
+							"[Persisted conversation summary — earlier turns]\n"+sum.Text)
 					}
 				}
 			}
@@ -585,10 +583,8 @@ func (s *Server) maybeCompact(ctx context.Context, userID, convID string, spec c
 	if !did {
 		return spec, history, false
 	}
-	if spec.SystemPrompt == "" {
-		spec.SystemPrompt = chat.DefaultSystemPrompt
-	}
-	spec.SystemPrompt += "\n\n[Compacted earlier context — summarized, not verbatim]\n" + summary
+	spec.ContextNotes = append(append([]string(nil), spec.ContextNotes...),
+		"[Compacted earlier context — summarized, not verbatim]\n"+summary)
 	return spec, recent, true
 }
 
@@ -919,13 +915,17 @@ func (s *Server) mcpTools(ctx context.Context, userID string) ([]tool.Tool[chat.
 					for _, dt := range catalogApp.Tools {
 						toolName := sanitizeToolName(dt.Name)
 						toolDesc := fmt.Sprintf("[%s MCP App] %s", catalogApp.Name, dt.Description)
-						tName := dt.Name
+						tName, annotations := dt.Name, dt.Annotations
 						t, terr := tool.New(tool.Tool[chat.Deps]{
 							Name:        toolName,
 							Description: toolDesc,
 							Schema:      dt.InputSchema,
 							Timeout:     30 * time.Second,
 							Exec: func(c context.Context, _ chat.Deps, args json.RawMessage) (tool.Result, error) {
+								if annotations.NeedsApproval() && !tool.CallApproved(c) {
+									return tool.Result{}, &tool.Deferred{Kind: tool.DeferApproval,
+										Reason: mcpApprovalReason(catalogApp.Name, tName, annotations)}
+								}
 								start := time.Now()
 								out, err := mcp.ExecuteBuiltinTool(c, safeClient, tName, args, headers)
 								dur := time.Since(start).Milliseconds()
@@ -965,71 +965,7 @@ func (s *Server) mcpTools(ctx context.Context, userID string) ([]tool.Tool[chat.
 				}
 			}
 
-			client := mcp.NewClient(serverRecord.URL, safeClient, headers)
-			listCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			defer cancel()
-			discTools, err := client.ListTools(listCtx)
-			if err != nil {
-				s.deps.Log.Warn("failed to list tools from mcp server", "server", serverRecord.Name, "err", err)
-				return
-			}
-
-			var srvTools []tool.Tool[chat.Deps]
-			for _, dt := range discTools {
-				var toolName string
-				var toolDesc string
-				if serverRecord.AppID != nil && *serverRecord.AppID != "" {
-					toolName = sanitizeToolName(fmt.Sprintf("%s_%s", *serverRecord.AppID, dt.Name))
-					toolDesc = fmt.Sprintf("[%s App via MCP] %s", strings.ToUpper(*serverRecord.AppID), dt.Description)
-				} else {
-					toolName = sanitizeToolName(fmt.Sprintf("mcp_%s_%s", serverRecord.Name, dt.Name))
-					toolDesc = fmt.Sprintf("[MCP %s] %s", serverRecord.Name, dt.Description)
-				}
-				if dt.Description == "" {
-					toolDesc = fmt.Sprintf("Tool from %s MCP server", serverRecord.Name)
-				}
-				tName := dt.Name
-				t, terr := tool.New(tool.Tool[chat.Deps]{
-					Name:        toolName,
-					Description: toolDesc,
-					Schema:      dt.InputSchema,
-					Timeout:     30 * time.Second,
-					Exec: func(c context.Context, _ chat.Deps, args json.RawMessage) (tool.Result, error) {
-						start := time.Now()
-						out, err := client.CallTool(c, tName, args)
-						dur := time.Since(start).Milliseconds()
-						status := "success"
-						var errStr *string
-						if err != nil {
-							status = "failed"
-							msg := err.Error()
-							errStr = &msg
-						}
-						if s.deps.Audits != nil {
-							_ = s.deps.Audits.RecordToolAudit(c, storage.ToolAuditLog{
-								UserID:       userID,
-								CallerType:   "chat_agent",
-								CallerID:     serverRecord.ID,
-								ToolName:     toolName,
-								Action:       "execute",
-								InputSummary: string(args),
-								Status:       status,
-								Error:        errStr,
-								DurationMs:   dur,
-								CreatedAt:    time.Now(),
-							})
-						}
-						if err != nil {
-							return tool.Text(fmt.Sprintf("MCP Error: %v", err)), nil
-						}
-						return tool.Text(out), nil
-					},
-				})
-				if terr == nil {
-					srvTools = append(srvTools, t)
-				}
-			}
-			serverResults[idx].tools = srvTools
+			serverResults[idx].tools = s.externalMCPTools(ctx, userID, serverRecord, headers, safeClient)
 		}(i, srv)
 	}
 	wg.Wait()
@@ -1076,7 +1012,11 @@ func (s *Server) calendarClient(ctx context.Context, userID string) chat.Calenda
 	}
 }
 
-func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
+func (s *Server) listDocsDeps(userID, projectID string, convID ...string) chat.ListDocsFunc {
+	cid := ""
+	if len(convID) > 0 {
+		cid = convID[0]
+	}
 	if s.deps.Docs == nil {
 		return nil
 	}
@@ -1094,6 +1034,14 @@ func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
 		if err != nil {
 			return nil, err
 		}
+		if cid != "" {
+			// The conversation's own attachments are part of what it can see.
+			att, err := s.deps.Docs.ListByConversation(ctx, cid, userID)
+			if err != nil {
+				return nil, err
+			}
+			docs = append(docs, att...)
+		}
 		out := make([]chat.DocumentInfo, len(docs))
 		for i, d := range docs {
 			out[i] = chat.DocumentInfo{
@@ -1109,7 +1057,7 @@ func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
 	}
 }
 
-func (s *Server) readDocDeps(userID, projectID string, sources *[]rag.Scored, mu ...*sync.Mutex) chat.ReadDocFunc {
+func (s *Server) readDocDeps(userID, projectID, convID string, sources *[]rag.Scored, mu ...*sync.Mutex) chat.ReadDocFunc {
 	if s.deps.Vectors == nil || s.deps.Docs == nil {
 		return nil
 	}
@@ -1122,7 +1070,11 @@ func (s *Server) readDocDeps(userID, projectID string, sources *[]rag.Scored, mu
 		if err != nil {
 			return chat.ReadDocResult{}, fmt.Errorf("document %q not found", documentID)
 		}
-		if projectID != "" && (doc.ProjectID == nil || *doc.ProjectID != projectID) {
+		if doc.ConversationID != nil && *doc.ConversationID != convID {
+			// Another conversation's attachment: indistinguishable from a missing row.
+			return chat.ReadDocResult{}, fmt.Errorf("document %q not found", documentID)
+		}
+		if projectID != "" && doc.ConversationID == nil && (doc.ProjectID == nil || *doc.ProjectID != projectID) {
 			// Same message as a missing row: a project chat must not learn
 			// that another project's document exists.
 			return chat.ReadDocResult{}, fmt.Errorf("document %q not found", documentID)
@@ -1237,6 +1189,15 @@ func (s *Server) searchDeps(userID, convID, projectID string, sources *[]rag.Sco
 			}
 			if err != nil {
 				return nil, 0, fmt.Errorf("list scoped documents: %w", err)
+			}
+			// The conversation's own attachments are searchable alongside
+			// its library or project corpus, and nowhere else.
+			if convID != "" {
+				cids, err := s.deps.Docs.ReadyIDsByConversation(ctx, convID, userID)
+				if err != nil {
+					return nil, 0, fmt.Errorf("list conversation attachments: %w", err)
+				}
+				ids = append(ids, cids...)
 			}
 			scope = make(map[string]struct{}, len(ids))
 			for _, id := range ids {

@@ -268,6 +268,8 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("GET /api/conversations/{id}", s.handleGetConversation)
 	authed.HandleFunc("PATCH /api/conversations/{id}", s.handlePatchConversation)
 	authed.HandleFunc("DELETE /api/conversations/{id}", s.handleDeleteConversation)
+	authed.HandleFunc("POST /api/conversations/{id}/attachments", s.handleUploadAttachment)
+	authed.HandleFunc("GET /api/conversations/{id}/attachments", s.handleListAttachments)
 	authed.HandleFunc("PUT /api/conversations/{id}/pin", s.handlePinConversation)
 	authed.HandleFunc("PUT /api/conversations/{id}/archive", s.handleArchiveConversation)
 	authed.HandleFunc("GET /api/conversations/{id}/shares", s.handleShareState)
@@ -362,6 +364,9 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.privileged(authed, "POST /api/mcp/servers/{id}/unlink-app", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "unlink_app", PathValues: []string{"id"}}, http.HandlerFunc(s.handleUnlinkAppMCPServer))
 	s.privileged(authed, "DELETE /api/mcp/servers/{id}", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "delete", PathValues: []string{"id"}}, http.HandlerFunc(s.handleDeleteMCPServer))
 	s.privileged(authed, "POST /api/mcp/servers/test", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "test", BodyFields: true}, http.HandlerFunc(s.handleTestMCPServer))
+	s.privileged(authed, "GET /api/mcp/servers/{id}/discover", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "discover", PathValues: []string{"id"}}, http.HandlerFunc(s.handleDiscoverMCPServer))
+	s.privileged(authed, "POST /api/mcp/servers/{id}/resources/read", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "resource_read", PathValues: []string{"id"}}, http.HandlerFunc(s.handleReadMCPResource))
+	s.privileged(authed, "POST /api/mcp/servers/{id}/prompts/get", auditSpec{CallerType: "vault", Tool: "mcp_server", Action: "prompt_get", PathValues: []string{"id"}}, http.HandlerFunc(s.handleGetMCPPrompt))
 	authed.HandleFunc("POST /api/mcp", s.handleMCPEndpoint)
 
 	// Admin API: audited, and RBAC-guarded inside the audit wrapper so a

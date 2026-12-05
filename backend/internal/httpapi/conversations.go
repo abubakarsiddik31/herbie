@@ -678,6 +678,7 @@ func (s *Server) handleArchiveConversation(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFrom(r.Context())
+	s.purgeConversationDocs(r.Context(), r.PathValue("id"), userID)
 	if err := s.deps.Convos.Delete(r.Context(), r.PathValue("id"), userID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "conversation not found")

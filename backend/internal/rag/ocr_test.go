@@ -118,3 +118,31 @@ func TestBuildPagesMergesSectionsPerPage(t *testing.T) {
 		t.Fatal("page 3 must not exist")
 	}
 }
+
+func TestImageAttachmentIndexedThroughOCR(t *testing.T) {
+	vs, objs := &fakeVS{}, &fakeObjects{}
+	ocr := &fakeOCR{md: "Receipt\n\nTotal 17.50 EUR"}
+	svc := newTestService(vs, objs).WithOCR(ocr)
+	key := ObjectKey("u1", "d1", "receipt.png")
+	n, usage, err := svc.Ingest(context.Background(), "u1", "d1", "receipt.png", "image/png", []byte("\x89PNG fake"), "image/png")
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if n != 1 || ocr.calls != 1 || usage.OCRIn != 300 {
+		t.Fatalf("chunks=%d ocrCalls=%d usage=%+v", n, ocr.calls, usage)
+	}
+	if !strings.Contains(vs.upserts[0].Chunks[0].Content, "Total 17.50 EUR") {
+		t.Fatalf("chunk: %+v", vs.upserts[0].Chunks[0])
+	}
+	if !strings.Contains(string(objs.data[ParsedObjectKey(key)]), "17.50") {
+		t.Fatalf("parsed cache: %q", objs.data[ParsedObjectKey(key)])
+	}
+}
+
+func TestImageAttachmentWithoutOCRFailsPermanently(t *testing.T) {
+	svc := newTestService(&fakeVS{}, &fakeObjects{})
+	_, _, err := svc.Ingest(context.Background(), "u1", "d1", "receipt.png", "image/png", []byte("\x89PNG fake"), "image/png")
+	if err == nil || !IsPermanent(err) || !strings.Contains(err.Error(), "OCR_MODEL") {
+		t.Fatalf("want permanent OCR_MODEL error, got %v", err)
+	}
+}

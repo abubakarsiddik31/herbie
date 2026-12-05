@@ -45,6 +45,8 @@ import {
   MAX_ATTACHED_CHARS,
   isSupportedDocOrCodeFile,
   processAttachedFile,
+  uploadAttachment,
+  waitForAttachments,
   formatPromptWithFiles,
   extractFilesAndPrompt,
 } from "@/lib/files";
@@ -208,6 +210,7 @@ export function ChatPage() {
   const [attachments, setAttachments] = useState<PendingImage[]>([]);
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
   const [extractingFiles, setExtractingFiles] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [viewingFile, setViewingFile] = useState<{
     title: string;
     documentId?: string | null;
@@ -489,7 +492,7 @@ export function ChatPage() {
     setSendError(null);
   }
 
-  async function pickFiles(files: FileList | null) {
+  async function pickFiles(files: FileList | File[] | null) {
     if (!files || files.length === 0) return;
     const fileList = Array.from(files);
     const imgFiles: File[] = [];
@@ -519,14 +522,14 @@ export function ChatPage() {
             toast.error(`Maximum ${MAX_ATTACHED_FILES} files per message`);
             break;
           }
-          const attached = await processAttachedFile(df);
+          let attached = await processAttachedFile(df);
           const currentChars = attachedFiles.reduce((acc, f) => acc + f.content.length, 0);
-          if (currentChars + attached.content.length > MAX_ATTACHED_CHARS) {
-            toast.error("Total attached files exceed 100K character limit. Upload to Projects or Documents for retrieval.");
-            break;
+          if (!attached.persistOnly && currentChars + attached.content.length > MAX_ATTACHED_CHARS) {
+            // Over the inline budget: index it instead of dropping it.
+            attached = { ...attached, content: "", persistOnly: true };
           }
           setAttachedFiles((prev) => [...prev, attached]);
-          toast.success(`Attached ${df.name}`);
+          toast.success(attached.persistOnly ? `Attached ${df.name} (will be indexed for search)` : `Attached ${df.name}`);
         }
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Failed to attach file");
@@ -548,6 +551,8 @@ export function ChatPage() {
 
   async function submit(overrideText?: string) {
     const text = (overrideText ?? input).trim();
+    const pendingImages = attachments;
+    const pendingFiles = attachedFiles;
     const totalFiles = attachments.length + attachedFiles.length;
     if ((!text && totalFiles === 0) || running || pending.length > 0 || extractingFiles) return;
     setSendError(null);
@@ -568,9 +573,44 @@ export function ChatPage() {
         conversationId = conv.id;
         navigate(`/chat/${conversationId}`, { replace: true });
       }
+      await persistAttachments(conversationId, pendingFiles, pendingImages);
       await send(outgoingText, conversationId, images, reply?.id, reply?.content);
     } catch (err) {
       setSendError(err instanceof ApiError ? err.message : "Failed to send message");
+    }
+  }
+
+  // persistAttachments stores the picked files as documents of the conversation
+  // so they stay retrievable in later turns. Files too large to inline are
+  // awaited (briefly) so the model can search them in this very turn; the rest
+  // index in the background. Failures only warn: the message still sends.
+  async function persistAttachments(conversationId: string, files: AttachedFile[], images: PendingImage[]) {
+    const uploads: Array<{ file: File; wait: boolean; quiet: boolean }> = [];
+    for (const f of files) if (f.file) uploads.push({ file: f.file, wait: !!f.persistOnly, quiet: false });
+    for (const img of images) if (img.file) uploads.push({ file: img.file, wait: false, quiet: true });
+    if (uploads.length === 0) return;
+    const waitIds: string[] = [];
+    await Promise.all(
+      uploads.map(async (u) => {
+        try {
+          const doc = await uploadAttachment(conversationId, u.file);
+          if (u.wait) waitIds.push(doc.id);
+        } catch (err) {
+          // 409: already attached. Images need OCR_MODEL on the server; skip quietly.
+          if (err instanceof ApiError && (err.status === 409 || u.quiet)) return;
+          toast.error(err instanceof ApiError ? `${u.file.name}: ${err.message}` : `Could not save ${u.file.name}`);
+        }
+      }),
+    );
+    if (waitIds.length > 0) {
+      setExtractingFiles(true);
+      try {
+        await waitForAttachments(conversationId, waitIds);
+      } catch {
+        // Polling is best effort; the model can still list_documents later.
+      } finally {
+        setExtractingFiles(false);
+      }
     }
   }
 
@@ -1381,6 +1421,9 @@ export function ChatPage() {
                       <div key={p.callId} className="rounded-lg border bg-background/70 px-3 py-2.5">
                         <div className="flex items-center gap-2">
                           <Badge variant="outline" className="font-mono text-xs">{p.toolName}</Badge>
+                          {/destructive/i.test(p.reason) && (
+                            <Badge variant="destructive" className="text-xs">destructive</Badge>
+                          )}
                           <span className="truncate font-mono text-xs text-muted-foreground">
                             {JSON.stringify(p.args)}
                           </span>
@@ -1455,6 +1498,12 @@ export function ChatPage() {
                   <span className="text-[10px] text-muted-foreground font-mono">
                     ({Math.ceil(doc.size / 1024)} KB)
                   </span>
+                  {doc.persistOnly && (
+                    <span className="text-[10px] text-muted-foreground" title="Too large to inline: indexed for search">
+                      indexed
+                    </span>
+                  )}
+                  {!doc.persistOnly && (
                   <button
                     type="button"
                     aria-label={`View parsed content of ${doc.name}`}
@@ -1470,6 +1519,7 @@ export function ChatPage() {
                   >
                     <Eye className="size-3" />
                   </button>
+                  )}
                   <button
                     type="button"
                     aria-label={`Remove ${doc.name}`}
@@ -1486,7 +1536,7 @@ export function ChatPage() {
           {extractingFiles && (
             <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground bg-muted/40 px-3 py-1.5 rounded-xl">
               <Loader2 className="size-3.5 animate-spin text-primary" />
-              <span>Reading file content…</span>
+              <span>Reading and indexing files…</span>
             </div>
           )}
 
@@ -1495,7 +1545,22 @@ export function ChatPage() {
               "relative rounded-2xl border border-border/80 bg-card/95 backdrop-blur-md shadow-md transition-all",
               "focus-within:border-ring/80 focus-within:ring-[3px] focus-within:ring-ring/20 focus-within:shadow-lg",
               pending.length > 0 && "opacity-60",
+              dragActive && "border-primary ring-[3px] ring-primary/30",
             )}
+            onDragOver={(e) => {
+              if (!e.dataTransfer?.types.includes("Files")) return;
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragActive(false);
+            }}
+            onDrop={(e) => {
+              if (!e.dataTransfer?.files?.length) return;
+              e.preventDefault();
+              setDragActive(false);
+              void pickFiles(e.dataTransfer.files);
+            }}
           >
             {replyingTo && (
               <div className="flex items-start gap-2 border-b border-border/40 px-3 py-2">
@@ -1529,6 +1594,12 @@ export function ChatPage() {
                 value={input}
                 onChange={handleInputChange}
                 onKeyDown={handleInputKeyDown}
+                onPaste={(e) => {
+                  const pasted = Array.from(e.clipboardData?.files ?? []);
+                  if (pasted.length === 0) return;
+                  e.preventDefault();
+                  void pickFiles(pasted);
+                }}
                 rows={1}
                 placeholder={pending.length > 0 ? "Waiting for approval…" : "Message Herbie… (type @ for apps & tools)"}
                 disabled={running || pending.length > 0}

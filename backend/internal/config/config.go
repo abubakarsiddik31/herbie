@@ -32,6 +32,17 @@ type Config struct {
 	AdminEmails      []string
 	ChatInputRate    float64 // USD per 1M input tokens (fallback rate)
 	ChatOutputRate   float64 // USD per 1M output tokens (fallback rate)
+	// Golem seams (all off / inert by default). ModerationPatterns are
+	// case-insensitive regexes that block a prompt or answer when
+	// ModerationEnabled; ToolSearchThreshold hides non-core tool schemas
+	// behind search_tools once a run registers more tools than this (0 = off);
+	// OpenAIReplayReasoning replays captured reasoning to OpenAI-compatible
+	// endpoints that accept it.
+	ModerationEnabled     bool
+	ModerationPatterns    []string
+	ToolSearchThreshold   int
+	ToolSearchLimit       int
+	OpenAIReplayReasoning bool
 	// TitleModel enables asynchronous conversation auto-titling; empty keeps
 	// the first-message heuristic title.
 	TitleModel string
@@ -166,9 +177,15 @@ type RAGConfig struct {
 	// Per-user stored-document quotas (0 = unlimited) and the ingestion queue.
 	MaxDocsPerUser     int
 	MaxDocBytesPerUser int64
-	IngestMaxAttempts  int
-	IngestWorkers      int
-	IngestBackoffBase  time.Duration
+	// Chat attachments persisted as conversation documents: the per-file cap
+	// (larger than the inline cap) and a per-user quota on top of the overall
+	// document quota (0 = unlimited).
+	AttachmentMaxBytes        int64
+	AttachmentMaxPerUser      int
+	AttachmentMaxBytesPerUser int64
+	IngestMaxAttempts         int
+	IngestWorkers             int
+	IngestBackoffBase         time.Duration
 
 	RetrievalAlpha float64
 	RetrieveMult   int
@@ -465,6 +482,11 @@ func Load() (Config, error) {
 		ChatInputRate:             inputRate,
 		ChatOutputRate:            outputRate,
 		TitleModel:                os.Getenv("TITLE_MODEL"),
+		ModerationEnabled:         envBool("MODERATION_ENABLED", false),
+		ModerationPatterns:        splitList(os.Getenv("MODERATION_BLOCKED_PATTERNS")),
+		ToolSearchThreshold:       envIntOr("TOOL_SEARCH_THRESHOLD", 30),
+		ToolSearchLimit:           envIntOr("TOOL_SEARCH_LIMIT", 0),
+		OpenAIReplayReasoning:     envBool("OPENAI_REPLAY_REASONING", false),
 		MemoryCaptureModel:        os.Getenv("MEMORY_CAPTURE_MODEL"),
 		AllowUserProviderKeys:     envBool("ALLOW_USER_PROVIDER_KEYS", false),
 		AppURL:                    os.Getenv("APP_URL"),
@@ -551,23 +573,26 @@ func Load() (Config, error) {
 		BotFileMaxBytes:        botFileMaxBytes,
 
 		RAG: RAGConfig{
-			Enabled:            envBool("RAG_ENABLED", false),
-			WeaviateURL:        env("WEAVIATE_URL", "http://localhost:8081"),
-			MinIOEndpoint:      env("MINIO_ENDPOINT", "localhost:9000"),
-			MinIOAccessKey:     env("MINIO_ACCESS_KEY", "golem"),
-			MinIOSecretKey:     env("MINIO_SECRET_KEY", "golem1234"),
-			MinIOUseSSL:        envBool("MINIO_USE_SSL", false),
-			DocumentsBucket:    env("DOCUMENTS_BUCKET", "golem-chatbot-documents"),
-			EmbeddingModel:     env("EMBEDDING_MODEL", "gemini-embedding-001"),
-			EmbeddingDims:      dims,
-			EmbedBatchSize:     batch,
-			EmbeddingInputRate: embedRate,
-			MaxUploadBytes:     envInt64("MAX_UPLOAD_BYTES", 20<<20),
-			MaxDocsPerUser:     envIntOr("MAX_DOCS_PER_USER", 500),
-			MaxDocBytesPerUser: envInt64("MAX_DOC_BYTES_PER_USER", 1<<30),
-			IngestMaxAttempts:  envIntOr("INGEST_MAX_ATTEMPTS", 4),
-			IngestWorkers:      envIntOr("INGEST_WORKERS", 2),
-			IngestBackoffBase:  time.Duration(envIntOr("INGEST_BACKOFF_SECONDS", 30)) * time.Second,
+			Enabled:                   envBool("RAG_ENABLED", false),
+			WeaviateURL:               env("WEAVIATE_URL", "http://localhost:8081"),
+			MinIOEndpoint:             env("MINIO_ENDPOINT", "localhost:9000"),
+			MinIOAccessKey:            env("MINIO_ACCESS_KEY", "golem"),
+			MinIOSecretKey:            env("MINIO_SECRET_KEY", "golem1234"),
+			MinIOUseSSL:               envBool("MINIO_USE_SSL", false),
+			DocumentsBucket:           env("DOCUMENTS_BUCKET", "golem-chatbot-documents"),
+			EmbeddingModel:            env("EMBEDDING_MODEL", "gemini-embedding-001"),
+			EmbeddingDims:             dims,
+			EmbedBatchSize:            batch,
+			EmbeddingInputRate:        embedRate,
+			MaxUploadBytes:            envInt64("MAX_UPLOAD_BYTES", 20<<20),
+			MaxDocsPerUser:            envIntOr("MAX_DOCS_PER_USER", 500),
+			MaxDocBytesPerUser:        envInt64("MAX_DOC_BYTES_PER_USER", 1<<30),
+			AttachmentMaxBytes:        envInt64("ATTACHMENT_MAX_BYTES", 50<<20),
+			AttachmentMaxPerUser:      envIntOr("ATTACHMENT_MAX_PER_USER", 200),
+			AttachmentMaxBytesPerUser: envInt64("ATTACHMENT_MAX_BYTES_PER_USER", 512<<20),
+			IngestMaxAttempts:         envIntOr("INGEST_MAX_ATTEMPTS", 4),
+			IngestWorkers:             envIntOr("INGEST_WORKERS", 2),
+			IngestBackoffBase:         time.Duration(envIntOr("INGEST_BACKOFF_SECONDS", 30)) * time.Second,
 
 			RetrievalAlpha:          alpha,
 			RetrieveMult:            retrieveMult,
@@ -785,4 +810,15 @@ func loadDotenv(path string) {
 			os.Setenv(k, v)
 		}
 	}
+}
+
+// splitList splits a comma-separated env value, dropping blanks.
+func splitList(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

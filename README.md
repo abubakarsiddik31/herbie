@@ -144,6 +144,16 @@ Then set in `.env`:
 RAG_ENABLED=true
 ```
 
+#### Chat attachments
+With RAG on, files attached to a chat (picker, paste, or drag-drop onto the composer) are also saved as
+documents and ingested, so they stay retrievable in later turns. In a plain chat they are scoped to that
+conversation (searched only there, deleted with it); in a project chat they join the project's corpus.
+Files over the 10 MB inline limit are indexed instead of inlined, up to `ATTACHMENT_MAX_BYTES` (50 MB).
+Per-user caps: `ATTACHMENT_MAX_PER_USER` and `ATTACHMENT_MAX_BYTES_PER_USER` (on top of `MAX_DOCS_PER_USER`
+/ `MAX_DOC_BYTES_PER_USER`). Images are indexed via `OCR_MODEL` and rejected when it is unset. Uploads are
+refused for suspended or over-budget accounts (user budgets). API: `POST/GET /api/conversations/{id}/attachments`
+(multipart `file`, optional `scope` = `auto` | `conversation` | `library`).
+
 ### Web Search Providers
 Configure your preferred search engine in `.env`:
 ```env
@@ -253,3 +263,7 @@ We welcome contributions from the open-source community! Please review our [Cont
 ## License
 
 Herbie is open-source software licensed under the [MIT License](LICENSE).
+
+### Golem seams
+
+Moderation guards, tool search for large catalogs, server-held history, prompt-context summaries and OpenAI reasoning replay are documented in [docs/golem-seams.md](docs/golem-seams.md).
