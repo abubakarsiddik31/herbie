@@ -113,7 +113,7 @@ func toBotRoutineDTO(r storage.BotRoutine) botRoutineDTO {
 // nudge due-routine checks. Idempotent; nil BotRoutines is a no-op.
 func (s *Server) StartRoutineScheduler(parent context.Context) {
 	r := s.runner.Load()
-	if r == nil || s.deps.BotRoutines == nil {
+	if r == nil || (s.deps.BotRoutines == nil && s.deps.BotWork == nil) {
 		return
 	}
 	tick := s.deps.Cfg.BotRoutineTickInterval
@@ -136,6 +136,7 @@ func (r *botRunner) routineLoop(ctx context.Context, tick time.Duration) {
 		case <-t.C:
 		}
 		r.fireDueRoutines(ctx)
+		r.fireDueFollowups(ctx)
 	}
 }
 
@@ -147,6 +148,9 @@ func (r *botRunner) routineLoop(ctx context.Context, tick time.Duration) {
 // older code or a renamed zone.
 func (r *botRunner) fireDueRoutines(ctx context.Context) {
 	s := r.s
+	if s.deps.BotRoutines == nil {
+		return
+	}
 	routines, err := s.deps.BotRoutines.ListEnabled(ctx)
 	if err != nil {
 		s.deps.Log.Error("routine list", "err", err)

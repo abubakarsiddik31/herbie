@@ -72,6 +72,9 @@ type ServerDeps struct {
 	BotFiles    BotFileStore
 	BotRuns     BotRunStore
 	BotRoutines BotRoutineStore
+	// BotWork is the bots' open work list and follow-ups; nil = off (API
+	// answers 501, no injection, no work-list tools, no follow-up firing).
+	BotWork BotWorkStore
 	// Research is the deep-research run queue; nil = feature off (API reports
 	// unavailable, the chat tool is not registered).
 	Research ResearchStore
@@ -416,6 +419,11 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("PATCH /api/bots/{id}/memories/{memoryId}", s.handleUpdateBotMemory)
 	authed.HandleFunc("DELETE /api/bots/{id}/memories/{memoryId}", s.handleDeleteBotMemory)
 	authed.HandleFunc("POST /api/bots/{id}/tasks", s.handleCreateBotTask)
+	authed.HandleFunc("GET /api/bots/{id}/worklist", s.handleGetWorklist)
+	authed.HandleFunc("POST /api/bots/{id}/worklist", s.handleAddWorkItem)
+	authed.HandleFunc("PATCH /api/bots/{id}/worklist/{itemId}", s.handleUpdateWorkItem)
+	authed.HandleFunc("DELETE /api/bots/{id}/worklist/{itemId}", s.handleDeleteWorkItem)
+	authed.HandleFunc("DELETE /api/bots/{id}/followups/{followupId}", s.handleCancelFollowup)
 	authed.HandleFunc("GET /api/bots/{id}/routines", s.handleListRoutines)
 	authed.HandleFunc("POST /api/bots/{id}/routines", s.handleCreateRoutine)
 	authed.HandleFunc("PATCH /api/bots/routines/{id}", s.handleUpdateRoutine)

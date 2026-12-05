@@ -3124,3 +3124,158 @@ table "skills" {
     }
   }
 }
+
+table "bot_worklist_items" {
+  schema = schema.public
+  column "id" {
+    type    = uuid
+    null    = false
+    default = sql("gen_random_uuid()")
+  }
+  column "bot_id" {
+    type = uuid
+    null = false
+  }
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "text" {
+    type = text
+    null = false
+  }
+  column "status" {
+    type    = text
+    null    = false
+    default = "open"
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  column "updated_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  column "completed_at" {
+    type = timestamptz
+    null = true
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  foreign_key "bot_worklist_items_bot_id_fkey" {
+    columns     = [column.bot_id]
+    ref_columns = [table.bots.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "bot_worklist_items_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  check "bot_worklist_items_status_chk" {
+    expr = "status IN ('open', 'done')"
+  }
+  index "idx_bot_worklist_items_bot" {
+    on {
+      column = column.bot_id
+    }
+    on {
+      column = column.status
+    }
+    on {
+      column = column.created_at
+    }
+  }
+}
+
+table "bot_followups" {
+  schema = schema.public
+  column "id" {
+    type    = uuid
+    null    = false
+    default = sql("gen_random_uuid()")
+  }
+  column "bot_id" {
+    type = uuid
+    null = false
+  }
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "conversation_id" {
+    type = uuid
+    null = false
+  }
+  column "item_id" {
+    type = uuid
+    null = false
+  }
+  column "note" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "due_at" {
+    type = timestamptz
+    null = false
+  }
+  column "status" {
+    type    = text
+    null    = false
+    default = "pending"
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  column "fired_at" {
+    type = timestamptz
+    null = true
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  foreign_key "bot_followups_bot_id_fkey" {
+    columns     = [column.bot_id]
+    ref_columns = [table.bots.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "bot_followups_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "bot_followups_conversation_id_fkey" {
+    columns     = [column.conversation_id]
+    ref_columns = [table.conversations.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "bot_followups_item_id_fkey" {
+    columns     = [column.item_id]
+    ref_columns = [table.bot_worklist_items.column.id]
+    on_delete   = CASCADE
+  }
+  check "bot_followups_status_chk" {
+    expr = "status IN ('pending', 'fired', 'skipped', 'cancelled')"
+  }
+  index "idx_bot_followups_bot" {
+    on {
+      column = column.bot_id
+    }
+    on {
+      column = column.due_at
+    }
+  }
+  index "idx_bot_followups_due" {
+    on {
+      column = column.due_at
+    }
+    where = sql("status = 'pending'")
+  }
+}
