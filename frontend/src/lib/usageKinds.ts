@@ -11,6 +11,7 @@ const KINDS: Record<string, { label: string; description: string }> = {
   web_search: { label: "Web Search", description: "Live web retrieval queries" },
   document_search: { label: "Doc Search", description: "Knowledge base retrieval queries" },
   tool: { label: "Tool", description: "Tool and sandbox executions" },
+  image: { label: "Images", description: "Image generation and edits" },
 };
 
 export function kindLabel(kind: string): string {
@@ -28,6 +29,9 @@ export function formatEngineOrToolName(name: string): string {
   if (lower === "code_runner" || lower === "sandbox" || lower === "code_sandbox") return "Code Sandbox";
   if (lower === "google_calendar") return "Google Calendar";
   if (lower === "remember") return "Memory Store";
+  if (lower === "generate_image") return "Image Generation";
+  if (lower === "edit_image") return "Image Edit";
+  if (lower === "view_image") return "Image Viewer";
   if (lower === "search_documents") return "Doc Retrieval";
   if (lower === "list_documents") return "Doc List";
   if (lower === "read_document") return "Doc Reader";

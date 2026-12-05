@@ -10,6 +10,7 @@ describe("usage kinds", () => {
     expect(kindLabel("web_search")).toBe("Web Search");
     expect(kindLabel("document_search")).toBe("Doc Search");
     expect(kindLabel("title")).toBe("Title");
+    expect(kindLabel("image")).toBe("Images");
   });
 
   it("falls back to the raw kind", () => {

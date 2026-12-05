@@ -81,6 +81,7 @@ import {
   extractFilesAndPrompt,
 } from "@/lib/files";
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGES_PER_MESSAGE, readImageFiles, type PendingImage } from "@/lib/images";
+import { GeneratedImages } from "@/features/images/GeneratedImages";
 
 function CopyMessageButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -125,6 +126,7 @@ function toChatMessage(m: ChatMessage): ChatMessage {
     createdAt: m.createdAt,
     usage: m.usage,
     images: m.images,
+    generatedImages: m.generatedImages,
     sources: m.sources,
   };
 }
@@ -699,6 +701,15 @@ export function ProjectWorkspacePage() {
                                   </div>
                                 );
                               })()}
+                              {!m.streaming && (
+                                <GeneratedImages
+                                  images={m.generatedImages}
+                                  onUseAsInput={(img) => {
+                                    setAttachments((prev) => [...prev, img].slice(0, MAX_IMAGES_PER_MESSAGE));
+                                    setTimeout(() => textareaRef.current?.focus(), 0);
+                                  }}
+                                />
+                              )}
                               {m.error && <p className="text-destructive text-sm">{m.error}</p>}
                               {m.truncated && (
                                 <Badge variant="outline" className="text-muted-foreground text-xs">stopped early</Badge>

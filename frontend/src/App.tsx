@@ -16,6 +16,7 @@ import { PreferencesPage } from "@/pages/PreferencesPage";
 import { SharedPage } from "@/pages/SharedPage";
 import { ChatPage } from "@/pages/ChatPage";
 import { ToolsPage } from "@/pages/ToolsPage";
+import { GalleryPage } from "@/pages/GalleryPage";
 import { UsagePage } from "@/pages/UsagePage";
 import { AdminBudgetsPage } from "@/features/admin/AdminBudgetsPage";
 import { AdminProvidersPage } from "@/features/admin/AdminProvidersPage";
@@ -87,6 +88,7 @@ export default function App() {
               <Route path="/workflows/:workflowId" element={<WorkflowCanvasPage />} />
               <Route path="/bots" element={<BotsPage />} />
               <Route path="/bots/:botId" element={<BotPage />} />
+              <Route path="/gallery" element={<GalleryPage />} />
               <Route path="/tools" element={<ToolsPage />} />
               <Route path="/usage" element={<UsagePage />} />
               <Route path="/admin/budgets" element={<AdminBudgetsPage />} />
