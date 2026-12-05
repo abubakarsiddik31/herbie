@@ -65,6 +65,12 @@ type linkCatalogAppRequest struct {
 	Token string `json:"token,omitempty"`
 }
 
+// mcpLinkBodyMax caps the catalog-link body: a token plus JSON framing.
+const mcpLinkBodyMax = 64 << 10
+
+// mcpEndpointBodyMax caps the JSON-RPC endpoint body.
+const mcpEndpointBodyMax = 1 << 20
+
 func (s *Server) handleLinkCatalogApp(w http.ResponseWriter, r *http.Request) {
 	if s.deps.MCPServers == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented", "mcp servers not configured")
@@ -83,6 +89,9 @@ func (s *Server) handleLinkCatalogApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req linkCatalogAppRequest
+	// The body carries a token and nothing else; cap it so an unbounded
+	// decode cannot buffer arbitrary bytes.
+	r.Body = http.MaxBytesReader(w, r.Body, mcpLinkBodyMax)
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	headers := make(map[string]string)
@@ -513,10 +522,14 @@ func (p *mcpHerbieToolProvider) CallMCPTool(ctx context.Context, name string, ar
 			Query string `json:"query"`
 		}
 		_ = json.Unmarshal(args, &a)
+		start := time.Now()
 		results, err := p.server.deps.WebSearch.Search(ctx, a.Query)
 		if err != nil {
 			return "", err
 		}
+		// Meter like the chat web_search tool so MCP-originated spend is
+		// ledger-visible and budget enforcement can see it (S-13).
+		p.server.recordSearch(ctx, p.userID, "", a.Query, "web_search", "", len(results), time.Since(start).Milliseconds())
 		var sb strings.Builder
 		for i, r := range results {
 			fmt.Fprintf(&sb, "[%d] %s\n%s\n\n", i+1, r.Title, r.Snippet)
@@ -534,9 +547,23 @@ func (s *Server) handleMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
 		return
 	}
+	// Web search through this endpoint is a paid provider call: refuse a
+	// suspended or capped account before doing any work (S-13).
+	if denial := s.budgetDenialFor(r.Context(), userID); denial != nil {
+		writeBudgetDenial(w, denial)
+		return
+	}
 
+	// JSON-RPC bodies are small; cap the read instead of buffering whatever
+	// the client streams (S-13).
+	r.Body = http.MaxBytesReader(w, r.Body, mcpEndpointBodyMax)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "request body too large")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "bad_request", "cannot read body")
 		return
 	}

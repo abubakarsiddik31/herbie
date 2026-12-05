@@ -207,9 +207,22 @@ func peekBody(r *http.Request) []byte {
 	return data
 }
 
-func jsonFieldNames(body []byte) []string {
+// decodeJSONObject decodes a single JSON object the way decodeJSON parses
+// request bodies (a Decoder over the peeked bytes), so the audit and the
+// handler always agree: a body with trailing junk (`{"role":"admin"}x`) is
+// applied by the handler and must not produce an empty fields summary.
+func decodeJSONObject(body []byte) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
 	var obj map[string]json.RawMessage
-	if json.Unmarshal(body, &obj) != nil {
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, false
+	}
+	return obj, true
+}
+
+func jsonFieldNames(body []byte) []string {
+	obj, ok := decodeJSONObject(body)
+	if !ok {
 		return nil
 	}
 	names := make([]string, 0, len(obj))
@@ -223,11 +236,37 @@ func jsonFieldNames(body []byte) []string {
 	return names
 }
 
+// auditArgsSummary summarizes tool-call arguments for the audit trail: the
+// argument key names only, never the values (S-08 — raw args carry user text
+// and passed-on tokens and were persisted forever). Unparseable arguments
+// degrade to a marker instead of their raw bytes.
+func auditArgsSummary(args []byte) string {
+	if len(args) == 0 {
+		return ""
+	}
+	obj, ok := decodeJSONObject(args)
+	if !ok {
+		return "args=<unparsed>"
+	}
+	names := make([]string, 0, len(obj))
+	for k := range obj {
+		names = append(names, safeToken(k))
+	}
+	if len(names) == 0 {
+		return "args={}"
+	}
+	sort.Strings(names)
+	if len(names) > auditMaxFields {
+		names = names[:auditMaxFields]
+	}
+	return "args=" + strings.Join(names, ",")
+}
+
 // responseID finds the resource id in a JSON response: top-level "id", or
 // the "id" of a one-level nested object ({"server":{"id":...}}).
 func responseID(body []byte) string {
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(body, &obj) != nil {
+	obj, ok := decodeJSONObject(body)
+	if !ok {
 		return ""
 	}
 	if id := stringField(obj["id"]); id != "" {

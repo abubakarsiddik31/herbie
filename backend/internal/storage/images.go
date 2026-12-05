@@ -39,6 +39,17 @@ type ImageFilter struct {
 	Limit          int
 }
 
+// uuidParam renders an optional ID for a `$1::uuid` parameter: NULL when
+// unset, the string when set. Comparing a typed parameter against the uuid
+// column keeps the indexes usable; casting the column to ::text does not
+// (M7). Callers must hand over valid UUIDs or "".
+func uuidParam(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
 const (
 	defaultImageLimit = 60
 	maxImageLimit     = 200
@@ -98,11 +109,11 @@ func (s *Images) List(ctx context.Context, userID string, f ImageFilter) ([]Gene
 	}
 	rows, err := s.pool.Query(ctx, `SELECT `+imageColumns+` FROM generated_images
 		WHERE user_id = $1::uuid
-		  AND ($2 = '' OR conversation_id::text = $2)
-		  AND ($3 = '' OR project_id::text = $3)
-		  AND ($4 = '' OR (created_at, id) < (SELECT created_at, id FROM generated_images WHERE id::text = $4 AND user_id = $1::uuid))
+		  AND ($2::uuid IS NULL OR conversation_id = $2::uuid)
+		  AND ($3::uuid IS NULL OR project_id = $3::uuid)
+		  AND ($4::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM generated_images WHERE id = $4::uuid AND user_id = $1::uuid))
 		ORDER BY created_at DESC, id DESC
-		LIMIT $5`, userID, f.ConversationID, f.ProjectID, f.Before, limit)
+		LIMIT $5`, userID, uuidParam(f.ConversationID), uuidParam(f.ProjectID), uuidParam(f.Before), limit)
 	if err != nil {
 		return nil, fmt.Errorf("list generated images: %w", err)
 	}
@@ -139,8 +150,8 @@ func (s *Images) Delete(ctx context.Context, id, userID string) (GeneratedImage,
 func (s *Images) ObjectKeys(ctx context.Context, userID, conversationID, projectID string) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT object_key FROM generated_images
 		WHERE user_id = $1::uuid
-		  AND ($2 = '' OR conversation_id::text = $2)
-		  AND ($3 = '' OR project_id::text = $3)`, userID, conversationID, projectID)
+		  AND ($2::uuid IS NULL OR conversation_id = $2::uuid)
+		  AND ($3::uuid IS NULL OR project_id = $3::uuid)`, userID, uuidParam(conversationID), uuidParam(projectID))
 	if err != nil {
 		return nil, fmt.Errorf("list image keys: %w", err)
 	}

@@ -129,7 +129,19 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
 		return
 	}
+	// Cap the whole body before parsing: an uncapped multipart spills
+	// multi-GB bodies into temp files before the size check ever runs.
+	maxBytes := s.deps.Cfg.RAG.MaxUploadBytes
+	if maxBytes <= 0 {
+		maxBytes = 20 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, s.uploadBodyCap(maxBytes)+(1<<20)) // headroom for multipart framing
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "upload exceeds the size cap")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "bad_request", "multipart form required")
 		return
 	}
@@ -521,7 +533,15 @@ func (s *Server) handleGetDocumentPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExtractText(w http.ResponseWriter, r *http.Request) {
+	// The form cap is 10 MiB; give the multipart framing headroom so an
+	// oversized body is refused up front instead of spilling to temp files.
+	r.Body = http.MaxBytesReader(w, r.Body, (11 << 20))
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "file exceeds the 10 MiB extract limit")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "bad_request", "file too large or invalid multipart form")
 		return
 	}

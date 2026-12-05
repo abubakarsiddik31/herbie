@@ -101,7 +101,7 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
 				CallerID:     convID,
 				ToolName:     call.ToolName,
 				Action:       action,
-				InputSummary: string(call.Args),
+				InputSummary: auditArgsSummary(call.Args),
 				Status:       decisionStatus,
 				DurationMs:   0,
 				CreatedAt:    time.Now(),

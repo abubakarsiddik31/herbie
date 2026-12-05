@@ -737,25 +737,55 @@ func (s *Workflows) Rollback(ctx context.Context, workflowID, userID string, ver
 	})
 }
 
+// ScheduledWorkflow is the slim scheduled-workflow row the cron scheduler
+// ticks over: identity and schedule fields only, no graph jsonb. The graph
+// is loaded with GetByID after a successful claim (M2 — ticking over every
+// user's full graph every 30s was unbounded work).
+type ScheduledWorkflow struct {
+	ID               string
+	ScheduleCron     string
+	ScheduleTimezone string
+	LastScheduledAt  *time.Time
+	CreatedAt        time.Time
+}
+
 // ListScheduled returns every active workflow with a cron trigger, across
-// users (the scheduler is a system actor).
-func (s *Workflows) ListScheduled(ctx context.Context) ([]Workflow, error) {
+// users (the scheduler is a system actor). Only the scheduler's fields are
+// selected; nodes/edges stay in the table until a claim needs them.
+func (s *Workflows) ListScheduled(ctx context.Context) ([]ScheduledWorkflow, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT `+workflowColumns+` FROM workflows
+		`SELECT id, schedule_cron, schedule_timezone, last_scheduled_at, created_at FROM workflows
 		 WHERE is_active = true AND trigger_type = 'schedule' AND schedule_cron <> ''`)
 	if err != nil {
 		return nil, fmt.Errorf("list scheduled workflows: %w", err)
 	}
 	defer rows.Close()
-	var out []Workflow
+	var out []ScheduledWorkflow
 	for rows.Next() {
-		w, err := scanWorkflow(rows)
-		if err != nil {
+		var w ScheduledWorkflow
+		if err := rows.Scan(&w.ID, &w.ScheduleCron, &w.ScheduleTimezone, &w.LastScheduledAt, &w.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan scheduled workflow: %w", err)
 		}
 		out = append(out, w)
 	}
 	return out, rows.Err()
+}
+
+// GetByID is owner-unscoped and returns the full graph: the scheduler loads
+// the workflow only after it has claimed the occurrence.
+func (s *Workflows) GetByID(ctx context.Context, id string) (Workflow, error) {
+	row := s.pool.QueryRow(ctx,
+		`SELECT `+workflowColumns+` FROM workflows WHERE id = $1`,
+		id,
+	)
+	out, err := scanWorkflow(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Workflow{}, ErrNotFound
+	}
+	if err != nil {
+		return Workflow{}, fmt.Errorf("get workflow by id: %w", err)
+	}
+	return out, nil
 }
 
 // ClaimScheduled atomically advances last_scheduled_at from prev to now. It

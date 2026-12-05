@@ -1003,6 +1003,10 @@ table "documents" {
     type = uuid
     null = true
   }
+  column "conversation_id" {
+    type = uuid
+    null = true
+  }
   column "object_key" {
     type = text
     null = false
@@ -1082,11 +1086,20 @@ table "documents" {
     ref_columns = [table.projects.column.id]
     on_delete   = CASCADE
   }
+  foreign_key "documents_conversation_id_fkey" {
+    columns     = [column.conversation_id]
+    ref_columns = [table.conversations.column.id]
+    on_delete   = CASCADE
+  }
   index "idx_documents_user" {
     columns = [column.user_id, column.created_at]
   }
   index "idx_documents_project" {
     columns = [column.project_id]
+  }
+  index "idx_documents_conversation" {
+    columns = [column.conversation_id]
+    where   = sql("conversation_id IS NOT NULL")
   }
   index "idx_documents_hash_scope" {
     unique  = true
@@ -1095,6 +1108,9 @@ table "documents" {
     }
     on {
       expr = "COALESCE(project_id, '00000000-0000-0000-0000-000000000000'::uuid)"
+    }
+    on {
+      expr = "COALESCE(conversation_id, '00000000-0000-0000-0000-000000000000'::uuid)"
     }
     on {
       column = column.content_hash

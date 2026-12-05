@@ -93,8 +93,9 @@ func TestBotRunsLifecycle(t *testing.T) {
 	if _, err := store.ClaimNext(ctx); err != nil {
 		t.Fatalf("claim second: %v", err)
 	}
-	if err := store.RecoverRunning(ctx); err != nil {
-		t.Fatalf("recover: %v", err)
+	rq, f, err := store.RecoverRunning(ctx, 10)
+	if err != nil || rq != 1 || f != 0 {
+		t.Fatalf("recover: requeued=%d failed=%d err=%v", rq, f, err)
 	}
 	got, err = store.Get(ctx, user.ID, second.ID)
 	if err != nil || got.Status != "queued" || got.StartedAt != nil {
@@ -122,8 +123,8 @@ func TestBotRunsLifecycle(t *testing.T) {
 	if err := store.SetWaitingApproval(ctx, parked.ID); err != nil {
 		t.Fatalf("park: %v", err)
 	}
-	if err := store.RecoverRunning(ctx); err != nil {
-		t.Fatalf("recover parked: %v", err)
+	if rq, f, err := store.RecoverRunning(ctx, 10); err != nil || rq != 1 || f != 0 {
+		t.Fatalf("recover parked: requeued=%d failed=%d err=%v", rq, f, err)
 	}
 	got, err = store.Get(ctx, user.ID, parked.ID)
 	if err != nil || got.Status != "queued" || got.StartedAt != nil {
@@ -245,6 +246,64 @@ func TestBotRunsActiveAndLatest(t *testing.T) {
 	// Cascade cleanup: deleting the bot wipes third (queued) and second
 	// (waiting_approval) via the bot_runs.bot_id ON DELETE CASCADE FK, so a
 	// re-run's global ClaimNext and LatestPerBot see only its own rows.
+	if err := NewBots(pool).Delete(ctx, user.ID, bot.ID); err != nil {
+		t.Fatalf("bot cleanup: %v", err)
+	}
+}
+
+// M3: RecoverRunning fails runs whose attempts are spent instead of
+// requeueing them, so a run that crashes the process cannot loop forever.
+func TestBotRunsRecoverRunningAttemptCap(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	user, err := NewUsers(pool).Create(ctx, "bot-runs-recover@test.dev", "hash")
+	if errors.Is(err, auth.ErrEmailTaken) {
+		user, err = NewUsers(pool).ByEmail(ctx, "bot-runs-recover@test.dev")
+	}
+	if err != nil {
+		t.Fatalf("user setup: %v", err)
+	}
+	bot, err := NewBots(pool).Create(ctx, Bot{UserID: user.ID, Name: "Recover"})
+	if err != nil {
+		t.Fatalf("bot setup: %v", err)
+	}
+	conv, err := NewConversations(pool).Create(ctx, user.ID, "recover chat", ConversationPatch{})
+	if err != nil {
+		t.Fatalf("conv setup: %v", err)
+	}
+	store := NewBotRuns(pool)
+	spent, err := store.Create(ctx, BotRun{BotID: bot.ID, ConversationID: conv.ID, UserID: user.ID, Task: "poison"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE bot_runs SET attempt=10, status='running' WHERE id=$1`, spent.ID); err != nil {
+		t.Fatalf("seed attempt: %v", err)
+	}
+	fresh, err := store.Create(ctx, BotRun{BotID: bot.ID, ConversationID: conv.ID, UserID: user.ID, Task: "ok"})
+	if err != nil {
+		t.Fatalf("create fresh: %v", err)
+	}
+	if _, err := store.ClaimNext(ctx); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+
+	rq, f, err := store.RecoverRunning(ctx, 10)
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if rq != 1 || f != 1 {
+		t.Fatalf("recover: requeued=%d failed=%d, want 1/1", rq, f)
+	}
+	got, err := store.Get(ctx, user.ID, spent.ID)
+	if err != nil || got.Status != "failed" || got.FinishedAt == nil || got.Error == "" {
+		t.Fatalf("spent run after recover: %v %+v", err, got)
+	}
+	got, err = store.Get(ctx, user.ID, fresh.ID)
+	if err != nil || got.Status != "queued" || got.StartedAt != nil {
+		t.Fatalf("fresh run after recover: %v %+v", err, got)
+	}
+
+	// Cleanup so re-runs start from an empty queue.
 	if err := NewBots(pool).Delete(ctx, user.ID, bot.ID); err != nil {
 		t.Fatalf("bot cleanup: %v", err)
 	}

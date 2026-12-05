@@ -281,11 +281,12 @@ func (s *Server) handleReplayWorkflowRun(w http.ResponseWriter, r *http.Request)
 // --- cron scheduler ---------------------------------------------------
 
 // dueScheduledWorkflows picks the workflows whose next occurrence (after the
-// last fire, or creation) has passed. Unparseable schedules are skipped.
-func dueScheduledWorkflows(list []storage.Workflow, now time.Time) []storage.Workflow {
-	var due []storage.Workflow
+// last fire, or creation) has passed. The store query already filters to
+// active schedule triggers; unparseable schedules are skipped.
+func dueScheduledWorkflows(list []storage.ScheduledWorkflow, now time.Time) []storage.ScheduledWorkflow {
+	var due []storage.ScheduledWorkflow
 	for _, wf := range list {
-		if !wf.IsActive || wf.TriggerType != "schedule" || strings.TrimSpace(wf.ScheduleCron) == "" {
+		if strings.TrimSpace(wf.ScheduleCron) == "" {
 			continue
 		}
 		last := wf.CreatedAt
@@ -352,8 +353,11 @@ func (s *Server) sweepStaleWorkflowRuns(ctx context.Context) {
 }
 
 // fireDueWorkflows claims and launches every due scheduled workflow. The
-// claim is a compare-and-swap on last_scheduled_at, so only one server
-// instance runs each occurrence.
+// concurrency slot is taken before the claim: a full semaphore or shutdown
+// leaves the occurrence for the next tick instead of consuming it, and the
+// ticker goroutine never waits behind a running workflow. The claim is a
+// compare-and-swap on last_scheduled_at, so only one server instance runs
+// each occurrence; the graph loads only after a successful claim (M2).
 func (s *Server) fireDueWorkflows(ctx context.Context, now time.Time, sem chan struct{}) {
 	list, err := s.deps.Workflows.ListScheduled(ctx)
 	if err != nil {
@@ -361,31 +365,40 @@ func (s *Server) fireDueWorkflows(ctx context.Context, now time.Time, sem chan s
 		return
 	}
 	for _, wf := range dueScheduledWorkflows(list, now) {
-		ok, err := s.deps.Workflows.ClaimScheduled(ctx, wf.ID, wf.LastScheduledAt, now)
-		if err != nil {
-			s.deps.Log.Error("workflow schedule claim", "err", err, "workflow_id", wf.ID)
-			continue
-		}
-		if !ok {
-			continue
-		}
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
 			return
+		default:
+			return // all slots busy: the rest stays due for the next tick
 		}
-		go func(wf storage.Workflow) {
+		ok, err := s.deps.Workflows.ClaimScheduled(ctx, wf.ID, wf.LastScheduledAt, now)
+		if err != nil {
+			<-sem
+			s.deps.Log.Error("workflow schedule claim", "err", err, "workflow_id", wf.ID)
+			continue
+		}
+		if !ok {
+			<-sem
+			continue // another instance fired this occurrence
+		}
+		go func(id string) {
 			defer func() { <-sem }()
+			loaded, err := s.deps.Workflows.GetByID(ctx, id)
+			if err != nil {
+				s.deps.Log.Error("workflow scheduled load", "err", err, "workflow_id", id)
+				return
+			}
 			rctx, cancel := context.WithTimeout(ctx, scheduledRunTimeout)
 			defer cancel()
 			input := map[string]any{
 				"scheduledAt": now.UTC().Format(timeRFC3339),
-				"schedule":    wf.ScheduleCron,
-				"timezone":    wf.ScheduleTimezone,
+				"schedule":    loaded.ScheduleCron,
+				"timezone":    loaded.ScheduleTimezone,
 			}
-			if _, err := s.runStoredWorkflow(rctx, wf, wf.Nodes, wf.Edges, wf.Version, input, "schedule", nil); err != nil {
-				s.deps.Log.Error("workflow scheduled run", "err", err, "workflow_id", wf.ID)
+			if _, err := s.runStoredWorkflow(rctx, loaded, loaded.Nodes, loaded.Edges, loaded.Version, input, "schedule", nil); err != nil {
+				s.deps.Log.Error("workflow scheduled run", "err", err, "workflow_id", id)
 			}
-		}(wf)
+		}(wf.ID)
 	}
 }

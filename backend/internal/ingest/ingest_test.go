@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,5 +302,41 @@ func TestSweepExpiresUnsentClips(t *testing.T) {
 	res, err := sw.Sweep(context.Background())
 	if err != nil || res.ExpiredClips != 2 || len(os.deleted) != 2 {
 		t.Fatalf("%+v %v %v", res, err, os.deleted)
+	}
+}
+
+// M8: a parser panic is converted to a permanent failure — the document
+// fails without a retry and the worker lives on.
+func TestWorkerRecoversParserPanic(t *testing.T) {
+	q := &fakeQueue{next: &storage.Document{ID: "d", Attempts: 1}}
+	idx := panicIndexer{}
+	_, _ = newW(q, idx, nil).ProcessOne(context.Background())
+	if len(q.failed) != 1 || q.failed[0].retryAt != nil {
+		t.Fatalf("panic must fail permanently without retry, got %+v", q.failed)
+	}
+	if !strings.Contains(q.failed[0].msg, "ingest panic") {
+		t.Fatalf("failure should carry the panic: %q", q.failed[0].msg)
+	}
+}
+
+type panicIndexer struct{}
+
+func (panicIndexer) IngestStored(context.Context, string, string, string, string, string) (int, rag.EmbedUsage, error) {
+	panic("pdf parser exploded")
+}
+
+// M8: usage is billed on a detached context, so a shutdown-cancelled worker
+// still records the interrupted attempt's embed/OCR spend.
+func TestWorkerBillsUsageOnDetachedContext(t *testing.T) {
+	q := &fakeQueue{next: &storage.Document{ID: "d", Attempts: 1}}
+	detached := false
+	w := newW(q, fakeIndexer{chunks: 1, usage: rag.EmbedUsage{InputTokens: 7}}, func(ctx context.Context, _ storage.Document, _ rag.EmbedUsage) {
+		detached = ctx.Err() == nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _ = w.ProcessOne(ctx)
+	if !detached {
+		t.Fatal("usage was billed on the cancellable context; spend is lost on shutdown")
 	}
 }

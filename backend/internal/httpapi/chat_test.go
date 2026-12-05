@@ -721,6 +721,12 @@ func (f *fakeMemories) Create(_ context.Context, userID string, in storage.NewMe
 	if in.Status == "" {
 		in.Status = storage.MemoryActive
 	}
+	if in.Scope == storage.MemoryScopeGlobal {
+		in.ProjectID = nil
+	}
+	if in.Scope == storage.MemoryScopeProject && (in.ProjectID == nil || *in.ProjectID == "") {
+		return storage.Memory{}, false, storage.ErrInvalid
+	}
 	same := func(a, b *string) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
 	for i, m := range f.items[userID] {
 		if storage.MemoryKey(m.Content) == storage.MemoryKey(in.Content) && same(m.ProjectID, in.ProjectID) {
@@ -749,6 +755,9 @@ func (f *fakeMemories) Create(_ context.Context, userID string, in storage.NewMe
 }
 
 func (f *fakeMemories) Update(_ context.Context, userID, id string, p storage.MemoryPatch) (storage.Memory, error) {
+	if p.Scope != nil && *p.Scope == storage.MemoryScopeProject && (p.ProjectID == nil || *p.ProjectID == "") {
+		return storage.Memory{}, storage.ErrInvalid
+	}
 	for i, m := range f.items[userID] {
 		if m.ID != id {
 			continue

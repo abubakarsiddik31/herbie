@@ -37,8 +37,11 @@ type WorkflowStore interface {
 	ListVersions(ctx context.Context, workflowID, userID string) ([]storage.WorkflowVersion, error)
 	GetVersion(ctx context.Context, workflowID, userID string, version int) (storage.WorkflowVersion, error)
 	Rollback(ctx context.Context, workflowID, userID string, version int) (storage.Workflow, error)
-	ListScheduled(ctx context.Context) ([]storage.Workflow, error)
+	ListScheduled(ctx context.Context) ([]storage.ScheduledWorkflow, error)
 	ClaimScheduled(ctx context.Context, id string, prev *time.Time, now time.Time) (bool, error)
+	// GetByID is owner-unscoped and returns the full graph; the scheduler
+	// loads it only after a successful claim.
+	GetByID(ctx context.Context, id string) (storage.Workflow, error)
 
 	CreateCredential(ctx context.Context, c storage.WorkflowCredential) (storage.WorkflowCredential, error)
 	GetCredential(ctx context.Context, id, userID string) (storage.WorkflowCredential, error)
@@ -925,7 +928,7 @@ func (s *Server) workflowTools(ctx context.Context, userID string) ([]tool.Tool[
 							CallerID:     flow.ID,
 							ToolName:     toolName,
 							Action:       "approval_requested",
-							InputSummary: string(args),
+							InputSummary: auditArgsSummary(args),
 							Status:       "approval_pending",
 							DurationMs:   0,
 						})
@@ -976,7 +979,7 @@ func (s *Server) workflowTools(ctx context.Context, userID string) ([]tool.Tool[
 						CallerID:     flow.ID,
 						ToolName:     toolName,
 						Action:       "execute",
-						InputSummary: string(args),
+						InputSummary: auditArgsSummary(args),
 						Status:       status,
 						Error:        errStr,
 						DurationMs:   runRes.DurationMs,

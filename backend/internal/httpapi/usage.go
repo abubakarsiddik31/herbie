@@ -29,8 +29,8 @@ func (s *Server) writeUsageSummary(w http.ResponseWriter, r *http.Request, userI
 	type row struct {
 		Kind         string  `json:"kind"`
 		Model        string  `json:"model"`
-		InputTokens  int     `json:"inputTokens"`
-		OutputTokens int     `json:"outputTokens"`
+		InputTokens  int64   `json:"inputTokens"`
+		OutputTokens int64   `json:"outputTokens"`
 		Requests     int     `json:"requests"`
 		CostUsd      float64 `json:"costUsd"`
 	}
@@ -44,8 +44,8 @@ func (s *Server) writeUsageSummary(w http.ResponseWriter, r *http.Request, userI
 	}
 	type daily struct {
 		Day          string  `json:"day"`
-		InputTokens  int     `json:"inputTokens"`
-		OutputTokens int     `json:"outputTokens"`
+		InputTokens  int64   `json:"inputTokens"`
+		OutputTokens int64   `json:"outputTokens"`
 		CostUsd      float64 `json:"costUsd"`
 	}
 	dailies := make([]daily, 0, len(sum.Daily))
@@ -55,7 +55,7 @@ func (s *Server) writeUsageSummary(w http.ResponseWriter, r *http.Request, userI
 	type docRow struct {
 		DocumentID  string  `json:"documentId"`
 		Filename    string  `json:"filename"`
-		InputTokens int     `json:"inputTokens"`
+		InputTokens int64   `json:"inputTokens"`
 		CostUsd     float64 `json:"costUsd"`
 	}
 	docs := make([]docRow, 0, len(sum.Documents))
