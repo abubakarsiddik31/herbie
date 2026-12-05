@@ -392,7 +392,7 @@ export function AppSidebar() {
             />
           )}
           <span className="truncate">{displayTitle}</span>
-          {c.pinnedAt && <Pin className="size-3 shrink-0 text-primary/70" aria-label="Pinned" />}
+          {c.pinnedAt && <Pin className="size-3 shrink-0 text-primary/70" role="img" aria-label="Pinned" />}
         </button>
         <div
           className={cn(
@@ -412,7 +412,7 @@ export function AppSidebar() {
                 size="icon-xs"
                 aria-label={`Options for ${displayTitle}`}
                 className={cn(
-                  "size-6 rounded-md hover:bg-background/80 hover:text-foreground text-muted-foreground transition-all",
+                  "size-6 max-md:size-9 rounded-md hover:bg-background/80 hover:text-foreground text-muted-foreground transition-all",
                   isSelected ? "text-sidebar-accent-foreground" : ""
                 )}
                 onClick={(e) => e.stopPropagation()}
