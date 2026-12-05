@@ -416,16 +416,21 @@ func (s *Server) handleTestMCPServer(w http.ResponseWriter, r *http.Request) {
 	safeClient := workflow.NewSafeHTTPClient(s.deps.Cfg.ToolAllowPrivateHosts, 10*time.Second)
 	client := mcp.NewClient(rawURL, safeClient, req.Headers)
 
-	tools, err := client.ListTools(r.Context())
+	defer client.Close()
+
+	d, err := client.Discover(r.Context())
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "mcp_error", fmt.Sprintf("Failed to reach MCP server: %v", err))
+		writeMCPError(w, err)
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"count": len(tools),
-		"tools": tools,
+		"ok":        true,
+		"count":     len(d.Tools),
+		"tools":     d.Tools,
+		"resources": d.Resources,
+		"prompts":   d.Prompts,
+		"discovery": d,
 	})
 }
 

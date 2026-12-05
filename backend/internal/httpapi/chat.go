@@ -907,13 +907,17 @@ func (s *Server) mcpTools(ctx context.Context, userID string) ([]tool.Tool[chat.
 					for _, dt := range catalogApp.Tools {
 						toolName := sanitizeToolName(dt.Name)
 						toolDesc := fmt.Sprintf("[%s MCP App] %s", catalogApp.Name, dt.Description)
-						tName := dt.Name
+						tName, annotations := dt.Name, dt.Annotations
 						t, terr := tool.New(tool.Tool[chat.Deps]{
 							Name:        toolName,
 							Description: toolDesc,
 							Schema:      dt.InputSchema,
 							Timeout:     30 * time.Second,
 							Exec: func(c context.Context, _ chat.Deps, args json.RawMessage) (tool.Result, error) {
+								if annotations.NeedsApproval() && !tool.CallApproved(c) {
+									return tool.Result{}, &tool.Deferred{Kind: tool.DeferApproval,
+										Reason: mcpApprovalReason(catalogApp.Name, tName, annotations)}
+								}
 								start := time.Now()
 								out, err := mcp.ExecuteBuiltinTool(c, safeClient, tName, args, headers)
 								dur := time.Since(start).Milliseconds()
@@ -953,71 +957,7 @@ func (s *Server) mcpTools(ctx context.Context, userID string) ([]tool.Tool[chat.
 				}
 			}
 
-			client := mcp.NewClient(serverRecord.URL, safeClient, headers)
-			listCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			defer cancel()
-			discTools, err := client.ListTools(listCtx)
-			if err != nil {
-				s.deps.Log.Warn("failed to list tools from mcp server", "server", serverRecord.Name, "err", err)
-				return
-			}
-
-			var srvTools []tool.Tool[chat.Deps]
-			for _, dt := range discTools {
-				var toolName string
-				var toolDesc string
-				if serverRecord.AppID != nil && *serverRecord.AppID != "" {
-					toolName = sanitizeToolName(fmt.Sprintf("%s_%s", *serverRecord.AppID, dt.Name))
-					toolDesc = fmt.Sprintf("[%s App via MCP] %s", strings.ToUpper(*serverRecord.AppID), dt.Description)
-				} else {
-					toolName = sanitizeToolName(fmt.Sprintf("mcp_%s_%s", serverRecord.Name, dt.Name))
-					toolDesc = fmt.Sprintf("[MCP %s] %s", serverRecord.Name, dt.Description)
-				}
-				if dt.Description == "" {
-					toolDesc = fmt.Sprintf("Tool from %s MCP server", serverRecord.Name)
-				}
-				tName := dt.Name
-				t, terr := tool.New(tool.Tool[chat.Deps]{
-					Name:        toolName,
-					Description: toolDesc,
-					Schema:      dt.InputSchema,
-					Timeout:     30 * time.Second,
-					Exec: func(c context.Context, _ chat.Deps, args json.RawMessage) (tool.Result, error) {
-						start := time.Now()
-						out, err := client.CallTool(c, tName, args)
-						dur := time.Since(start).Milliseconds()
-						status := "success"
-						var errStr *string
-						if err != nil {
-							status = "failed"
-							msg := err.Error()
-							errStr = &msg
-						}
-						if s.deps.Audits != nil {
-							_ = s.deps.Audits.RecordToolAudit(c, storage.ToolAuditLog{
-								UserID:       userID,
-								CallerType:   "chat_agent",
-								CallerID:     serverRecord.ID,
-								ToolName:     toolName,
-								Action:       "execute",
-								InputSummary: string(args),
-								Status:       status,
-								Error:        errStr,
-								DurationMs:   dur,
-								CreatedAt:    time.Now(),
-							})
-						}
-						if err != nil {
-							return tool.Text(fmt.Sprintf("MCP Error: %v", err)), nil
-						}
-						return tool.Text(out), nil
-					},
-				})
-				if terr == nil {
-					srvTools = append(srvTools, t)
-				}
-			}
-			serverResults[idx].tools = srvTools
+			serverResults[idx].tools = s.externalMCPTools(ctx, userID, serverRecord, headers, safeClient)
 		}(i, srv)
 	}
 	wg.Wait()

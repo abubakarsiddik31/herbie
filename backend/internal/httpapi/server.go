@@ -299,6 +299,9 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("POST /api/mcp/servers/{id}/unlink-app", s.handleUnlinkAppMCPServer)
 	authed.HandleFunc("DELETE /api/mcp/servers/{id}", s.handleDeleteMCPServer)
 	authed.HandleFunc("POST /api/mcp/servers/test", s.handleTestMCPServer)
+	authed.HandleFunc("GET /api/mcp/servers/{id}/discover", s.handleDiscoverMCPServer)
+	authed.HandleFunc("POST /api/mcp/servers/{id}/resources/read", s.handleReadMCPResource)
+	authed.HandleFunc("POST /api/mcp/servers/{id}/prompts/get", s.handleGetMCPPrompt)
 	authed.HandleFunc("POST /api/mcp", s.handleMCPEndpoint)
 
 	// Admin API (RBAC guarded: requires role=admin)

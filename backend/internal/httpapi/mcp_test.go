@@ -16,6 +16,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/auth/authtest"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/config"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mcp"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/mcp/mcptest"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
 )
 
@@ -217,24 +218,7 @@ func TestMCPServersCRUD(t *testing.T) {
 }
 
 func TestMCPServerTestEndpoint(t *testing.T) {
-	// Mock external MCP server
-	mockMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(mcp.JSONRPCResponse{
-			JSONRPC: "2.0",
-			ID:      1,
-			Result: mcp.ListToolsResult{
-				Tools: []mcp.Tool{
-					{
-						Name:        "query_database",
-						Description: "Execute a read-only SQL query",
-						InputSchema: json.RawMessage(`{"type":"object"}`),
-					},
-				},
-			},
-		})
-	}))
-	defer mockMCP.Close()
+	mockMCP := mcptest.New(t)
 
 	store := newFakeMCPServerStore()
 	handler, token := newMCPTestServer(t, store)
@@ -258,7 +242,7 @@ func TestMCPServerTestEndpoint(t *testing.T) {
 		Tools []mcp.Tool `json:"tools"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &testResp)
-	if !testResp.Ok || testResp.Count != 1 || testResp.Tools[0].Name != "query_database" {
+	if !testResp.Ok || testResp.Count != 6 || testResp.Tools[0].Name != "read_note" {
 		t.Fatalf("unexpected test response: %+v", testResp)
 	}
 }

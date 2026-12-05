@@ -267,6 +267,7 @@ func (a *Agent) Run(ctx context.Context, deps Deps, history []model.Message, pro
 	if err != nil {
 		return Outcome{}, err
 	}
+	ctx = withSinkProgress(ctx, sink)
 	var requests int
 	runOpts := []golem.RunOption{golem.WithRunObserver(observe(sink, &requests))}
 	if len(parts) > 0 {
@@ -292,6 +293,7 @@ func (a *Agent) RunDeferred(ctx context.Context, deps Deps, history []model.Mess
 	if err != nil {
 		return Outcome{}, err
 	}
+	ctx = withSinkProgress(ctx, sink)
 	var requests int
 	res, err := agent.RunWithDeferredResults(ctx, golem.RunContext[Deps]{Deps: deps},
 		history, results, "",

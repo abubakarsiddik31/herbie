@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"net/http"
 )
 
@@ -45,6 +46,10 @@ func (s *sseSink) ModelEnd(in, out int) {
 }
 func (s *sseSink) ToolStart(name string) {
 	_ = s.event("meta", map[string]any{"type": "tool_start", "name": name})
+}
+func (s *sseSink) ToolProgress(p chat.ToolProgress) {
+	_ = s.event("meta", map[string]any{"type": "tool_progress", "name": p.Tool,
+		"completed": p.Completed, "total": p.Total, "message": p.Message})
 }
 func (s *sseSink) ToolEnd(name string, ok bool) {
 	_ = s.event("meta", map[string]any{"type": "tool_end", "name": name, "ok": ok})
