@@ -45,24 +45,24 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 - [x] CI gate: GitHub Actions runs `make check`, `make fe-check`, Docker build, and `scripts/smoke.sh`; protect `main` (`.github/workflows/ci.yml`).
 - [x] Project isolation bug: `search_documents`, `list_documents`, `read_document`, and the project-files route now scope to the conversation's `project_id` (empty project stays empty); cross-project tests cover search, read, list, and the HTTP route.
 - [x] Auth lifecycle: password reset, email verification, login/register rate limiting, session list + revoke (3a); account deletion and a ZIP export of JSON plus original files, with secrets redacted (3b).
-- [ ] Per-user budgets: daily/monthly token and USD caps with warning thresholds and admin suspension; keep the golem per-run limit as the hard stop.
-- [ ] Admin control plane: configure providers/keys/model catalog, set quotas, inspect per-user usage. Routine operations should not require editing `.env`.
-- [ ] Observability: wire `golem/telemetry` to OpenTelemetry, add metrics, `/readyz` for Postgres/Weaviate/MinIO, structured error reporting, and audit every privileged action.
-- [ ] RAG hardening: OCR scanned PDFs (golem Indra/Model OCR), re-index/retry failed documents, duplicate detection, upload quotas, page-level source preview, document sets scoped to projects.
-- [ ] Data safety: documented Postgres/MinIO backup + restore drill, migration rollback policy, secret rotation.
+- [x] Per-user budgets: daily/monthly token and USD caps with warning thresholds and admin suspension; keep the golem per-run limit as the hard stop.
+- [x] Admin control plane: configure providers/keys/model catalog, set quotas, inspect per-user usage. Routine operations should not require editing `.env`.
+- [x] Observability: wire `golem/telemetry` to OpenTelemetry, add metrics, `/readyz` for Postgres/Weaviate/MinIO, structured error reporting, and audit every privileged action.
+- [x] RAG hardening: OCR scanned PDFs (golem Indra/Model OCR), re-index/retry failed documents, duplicate detection, upload quotas, page-level source preview, document sets scoped to projects.
+- [x] Data safety: documented Postgres/MinIO backup + restore drill, migration rollback policy, secret rotation.
 
 ### P1 — improve existing features (parity gaps users notice)
 
-- [ ] Memory 2.0: edit/pin/delete, scopes (global/project/bot), automatic capture with review, dedupe/merge, import/export. Turn the `remember` tool into a memory lifecycle.
-- [ ] Conversation UX: branch/fork from a message, regenerate with another model, prompt library, pin/archive, in-conversation search, semantic conversation search, mobile polish.
+- [x] Memory 2.0: edit/pin/delete, scopes (global/project/bot), automatic capture with review, dedupe/merge, import/export. Turn the `remember` tool into a memory lifecycle. (bot-scoped memory: #48)
+- [x] Conversation UX: branch/fork from a message, regenerate with another model, prompt library, pin/archive, in-conversation search, semantic conversation search, mobile polish.
 - [x] Attachments 2.0 (persist, auto-ingest, paste/drag-drop, quotas, image OCR done; audio/video transcription done in #40): persist chat attachments as documents, auto-ingest into the conversation/project corpus, OCR/vision, audio/video transcription, paste/drag-drop, larger limits under quotas.
 - [x] Voice 2.0 (server STT fallback, TTS read-aloud, hands-free voice mode, #32): server-side STT fallback for Firefox/Safari, TTS read-aloud, hands-free voice mode with interruption, per-message play.
 - [x] MCP 2.0 (see docs/mcp.md; elicitation is declined in chat, no per-user custom catalog table): resources/prompts, elicitation, progress, auth-challenge re-auth, tool annotations in approval cards, catalog CRUD/discovery (golem v1.1 APIs).
-- [ ] Bots 2.0: ~~in-app/email/webhook notifications, run inbox, retries/backoff, failure alerts, per-bot budgets~~ (done, feat/bots-2); remaining: clearer timezone UX. Template gallery done (#44, `bots.template_id`); skills library added (#45, docs/skills.md).
+- [ ] Bots 2.0: ~~in-app/email/webhook notifications, run inbox, retries/backoff, failure alerts, per-bot budgets~~ (done, feat/bots-2); remaining: clearer timezone UX. Template gallery done (#44, `bots.template_id`); skills library added (#45, docs/skills.md). Inbound triggers (#47) and open work list + follow-ups (#49) added.
 - [x] Workflows 2.0 (P1): cron/schedule trigger, retries and error branches, loops, versioning + rollback, run replay (done, feat/workflows-2); remaining: template gallery.
 - [ ] Workflows template gallery.
-- [ ] Sharing/export 2.0: fork shared chat, link expiry/password, JSON/PDF export, import ChatGPT/Claude exports.
-- [ ] Models 2.0: user BYOK, admin-managed catalog, automatic fallback/router, reasoning-effort and max-token controls, context-budget UI.
+- [x] Sharing/export 2.0: fork shared chat, link expiry/password, JSON/PDF export, import ChatGPT/Claude exports.
+- [x] Models 2.0: user BYOK, admin-managed catalog, automatic fallback/router, reasoning-effort and max-token controls, context-budget UI.
 - [x] Golem adoption: `guard` for moderation, deferred tools/tool search for large catalogs, `WithSessionRequired`, `SummarizeHistory`, prompt-context seam, OpenAI reasoning replay.
 
 ### P2 — new differentiators (after P0/P1)
