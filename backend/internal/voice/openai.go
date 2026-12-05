@@ -74,16 +74,31 @@ func (s openAISTT) Transcribe(ctx context.Context, audio io.Reader, filename, la
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode/100 != 2 {
+		switch resp.StatusCode {
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+			return Transcript{}, fmt.Errorf("%w: %w: transcription status %d", ErrProvider, ErrRejected, resp.StatusCode)
+		}
 		return Transcript{}, fmt.Errorf("%w: transcription status %d", ErrProvider, resp.StatusCode)
 	}
 	var out struct {
 		Text     string  `json:"text"`
 		Duration float64 `json:"duration"`
+		Segments []struct {
+			Start float64 `json:"start"`
+			End   float64 `json:"end"`
+			Text  string  `json:"text"`
+		} `json:"segments"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return Transcript{}, fmt.Errorf("%w: decode transcription: %v", ErrProvider, err)
 	}
-	return Transcript{Text: strings.TrimSpace(out.Text), Seconds: out.Duration}, nil
+	tr := Transcript{Text: strings.TrimSpace(out.Text), Seconds: out.Duration}
+	for _, sg := range out.Segments {
+		if t := strings.TrimSpace(sg.Text); t != "" {
+			tr.Segments = append(tr.Segments, Segment{Start: sg.Start, End: sg.End, Text: t})
+		}
+	}
+	return tr, nil
 }
 
 type openAITTS struct{ o *OpenAI }

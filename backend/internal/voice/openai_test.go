@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -63,5 +64,32 @@ func TestCostAndTokens(t *testing.T) {
 	}
 	if (Config{APIKey: "k", Disabled: true}).Enabled() || !(Config{APIKey: "k"}).Enabled() {
 		t.Fatal("enabled")
+	}
+}
+
+func TestOpenAISegmentsAndRejected(t *testing.T) {
+	status := 200
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if status != 200 {
+			w.WriteHeader(status)
+			return
+		}
+		_, _ = io.WriteString(w, `{"text":"a b","duration":5,"segments":[{"start":0,"end":2.5,"text":" a "},{"start":2.5,"end":5,"text":""},{"start":2.5,"end":5,"text":"b"}]}`)
+	}))
+	defer srv.Close()
+	o := NewOpenAI(Config{APIKey: "k", BaseURL: srv.URL, STTModel: "m"}, nil)
+	tr, err := o.STT().Transcribe(context.Background(), strings.NewReader("x"), "a.mp3", "")
+	if err != nil || len(tr.Segments) != 2 || tr.Segments[0].Text != "a" || tr.Segments[1].Start != 2.5 {
+		t.Fatalf("%+v %v", tr, err)
+	}
+	status = 400
+	_, err = o.STT().Transcribe(context.Background(), strings.NewReader("x"), "a.mp3", "")
+	if !errors.Is(err, ErrRejected) || !errors.Is(err, ErrProvider) {
+		t.Fatalf("400 should be rejected: %v", err)
+	}
+	status = 503
+	_, err = o.STT().Transcribe(context.Background(), strings.NewReader("x"), "a.mp3", "")
+	if errors.Is(err, ErrRejected) || !errors.Is(err, ErrProvider) {
+		t.Fatalf("503 should stay retryable: %v", err)
 	}
 }

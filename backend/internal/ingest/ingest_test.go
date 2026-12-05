@@ -194,3 +194,59 @@ func TestDocIDFromKey(t *testing.T) {
 		t.Fatal("non-document key")
 	}
 }
+
+type progressQueue struct {
+	fakeQueue
+	pcts []int
+}
+
+func (q *progressQueue) SetProgress(_ context.Context, id string, attempt, pct int) error {
+	q.pcts = append(q.pcts, pct)
+	return nil
+}
+
+type progressIndexer struct{ steps []int }
+
+func (p progressIndexer) IngestStored(ctx context.Context, _, _, _, _, mime string) (int, rag.EmbedUsage, error) {
+	for _, s := range p.steps {
+		rag.ReportProgress(ctx, s)
+	}
+	return 1, rag.EmbedUsage{STTSeconds: 12, STTModel: "m"}, nil
+}
+
+func TestWorkerRecordsMediaProgressAndBillsSTT(t *testing.T) {
+	q := &progressQueue{fakeQueue: fakeQueue{next: &storage.Document{ID: "d", Attempts: 1, Mime: "audio/mpeg"}}}
+	var billed float64
+	w := newW(q, progressIndexer{steps: []int{25, 100}}, func(_ context.Context, _ storage.Document, u rag.EmbedUsage) { billed = u.STTSeconds })
+	if ok, _ := w.ProcessOne(context.Background()); !ok {
+		t.Fatal("expected a claim")
+	}
+	if len(q.pcts) != 2 || q.pcts[0] != 25 || q.pcts[1] != 100 {
+		t.Fatalf("progress: %v", q.pcts)
+	}
+	if billed != 12 {
+		t.Fatalf("stt seconds must reach the ledger even with no tokens: %v", billed)
+	}
+
+	q2 := &progressQueue{fakeQueue: fakeQueue{next: &storage.Document{ID: "d", Attempts: 1, Mime: "application/pdf"}}}
+	w2 := newW(q2, progressIndexer{steps: []int{50}}, nil)
+	_, _ = w2.ProcessOne(context.Background())
+	if len(q2.pcts) != 0 {
+		t.Fatalf("non-media documents must not write progress: %v", q2.pcts)
+	}
+}
+
+type sweepAudio struct{ keys []string }
+
+func (a sweepAudio) ExpireUnattached(context.Context, time.Time) ([]string, error) {
+	return a.keys, nil
+}
+
+func TestSweepExpiresUnsentClips(t *testing.T) {
+	os := &sweepObjects{}
+	sw := &Sweeper{Docs: sweepDocs{}, Objects: os, Audio: sweepAudio{keys: []string{"u/audio/a.webm", "u/audio/b.webm"}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	res, err := sw.Sweep(context.Background())
+	if err != nil || res.ExpiredClips != 2 || len(os.deleted) != 2 {
+		t.Fatalf("%+v %v %v", res, err, os.deleted)
+	}
+}

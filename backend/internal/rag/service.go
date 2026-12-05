@@ -108,6 +108,10 @@ type EmbedUsage struct {
 	// OCRIn/OCROut are the vision-model tokens spent transcribing scanned
 	// pages; zero when no page was OCR'd.
 	OCRIn, OCROut int
+	// STTSeconds is the audio duration transcribed for a media document and
+	// STTModel the model that billed it; zero for everything else.
+	STTSeconds float64
+	STTModel   string
 }
 
 // Service is the RAG vertical: ingest (extract → chunk → embed → index)
@@ -120,6 +124,7 @@ type Service struct {
 	objects ObjectStore
 
 	ranker       *Ranker
+	media        MediaTranscriber
 	ocr          pdfextract.OCREngine
 	searchCfg    SearchConfig
 	chunkTarget  int
@@ -194,6 +199,9 @@ func (s *Service) IngestStored(ctx context.Context, key, userID, documentID, doc
 		return 0, EmbedUsage{}, fmt.Errorf("read original: %w", err)
 	}
 	defer obj.Close()
+	if IsMediaMime(mime) {
+		return s.indexMedia(ctx, key, userID, documentID, docTitle, obj)
+	}
 	content, err := io.ReadAll(obj)
 	if err != nil {
 		if errors.Is(err, ErrObjectNotFound) {
@@ -202,6 +210,19 @@ func (s *Service) IngestStored(ctx context.Context, key, userID, documentID, doc
 		return 0, EmbedUsage{}, fmt.Errorf("read original: %w", err)
 	}
 	return s.index(ctx, key, userID, documentID, docTitle, mime, content)
+}
+
+// indexMedia transcribes a stored audio or video original and indexes the
+// timed transcript. The original is streamed to the transcriber, never held
+// in memory.
+func (s *Service) indexMedia(ctx context.Context, key, userID, documentID, docTitle string, r io.Reader) (int, EmbedUsage, error) {
+	sections, usage, err := s.transcribeSections(ctx, userID, docTitle, r)
+	if err != nil {
+		return 0, usage, err
+	}
+	n, eu, err := s.indexSections(ctx, key, userID, documentID, docTitle, sections, sectionsMarkdown(sections))
+	eu.STTSeconds, eu.STTModel = usage.STTSeconds, usage.STTModel
+	return n, eu, err
 }
 
 // index is the shared extract → chunk → embed → upsert step. The usage is
@@ -231,6 +252,27 @@ func (s *Service) index(ctx context.Context, key, userID, documentID, docTitle, 
 		}
 		return 0, usage, permanent(fmt.Errorf("no text extracted from %q", docTitle))
 	}
+	// The parsed markdown and per-page text are best-effort caches: the
+	// content endpoint regenerates the former on demand, and the page preview
+	// falls back to re-extraction, so a failure here must not fail the
+	// document. OCR'd text is only recoverable from these caches (rerunning
+	// OCR costs money), so build both from the sections just read.
+	parsedText := ""
+	if len(info.OCRPages) > 0 {
+		parsedText = sectionsMarkdown(sections)
+	} else if t, err := ExtractTextWithFilename(mime, docTitle, bytes.NewReader(content)); err == nil {
+		parsedText = t
+	}
+	n, eu, err := s.indexSections(ctx, key, userID, documentID, docTitle, sections, parsedText)
+	eu.OCRIn, eu.OCROut = usage.OCRIn, usage.OCROut
+	return n, eu, err
+}
+
+// indexSections is the chunk → embed → upsert tail shared by documents and
+// media transcripts. parsedText, when non-empty, is cached next to the
+// original for the content viewer.
+func (s *Service) indexSections(ctx context.Context, key, userID, documentID, docTitle string, sections []Section, parsedText string) (int, EmbedUsage, error) {
+	var usage EmbedUsage
 	chunks := ChunkSections(documentID, docTitle, sections, s.chunkTarget, s.chunkOverlap)
 	if len(chunks) == 0 {
 		return 0, usage, permanent(fmt.Errorf("no chunks produced from %q", docTitle))
@@ -248,17 +290,8 @@ func (s *Service) index(ctx context.Context, key, userID, documentID, docTitle, 
 		return 0, usage, fmt.Errorf("index chunks: %w", err)
 	}
 
-	// The parsed markdown and per-page text are best-effort caches: the
-	// content endpoint regenerates the former on demand, and the page preview
-	// falls back to re-extraction, so a failure here must not fail the
-	// document. OCR'd text is only recoverable from these caches (rerunning
-	// OCR costs money), so build both from the sections just read.
-	parsedText := ""
-	if len(info.OCRPages) > 0 {
-		parsedText = sectionsMarkdown(sections)
-	} else if t, err := ExtractTextWithFilename(mime, docTitle, bytes.NewReader(content)); err == nil {
-		parsedText = t
-	}
+	// The parsed markdown and per-page text are best-effort caches: a failure
+	// here must not fail the document.
 	if parsedText != "" {
 		_ = s.objects.Put(ctx, ParsedObjectKey(key), "text/markdown", strings.NewReader(parsedText), int64(len(parsedText)))
 	}
