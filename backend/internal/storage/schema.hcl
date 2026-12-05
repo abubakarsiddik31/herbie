@@ -1882,6 +1882,11 @@ table "bots" {
     null    = false
     default = ""
   }
+  column "template_id" {
+    type    = text
+    null    = false
+    default = ""
+  }
   primary_key {
     columns = [column.id]
   }
@@ -1898,6 +1903,11 @@ table "bots" {
       column = column.updated_at
       desc   = true
     }
+  }
+  index "idx_bots_user_template" {
+    unique  = true
+    columns = [column.user_id, column.template_id]
+    where   = sql("template_id <> ''")
   }
 }
 

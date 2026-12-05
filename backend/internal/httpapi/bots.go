@@ -20,6 +20,9 @@ type BotStore interface {
 	Update(ctx context.Context, userID, id string, p storage.BotPatch) (storage.Bot, error)
 	Delete(ctx context.Context, userID, id string) error
 	Count(ctx context.Context, userID string) (int, error)
+	// GetByTemplate finds the user's bot created from a built-in template
+	// (archived included); ErrNotFound when none.
+	GetByTemplate(ctx context.Context, userID, templateID string) (storage.Bot, error)
 }
 
 // BotMemoryStore is the per-bot compounding-memory surface; *storage.
@@ -153,6 +156,8 @@ type botDTO struct {
 	NotifyOn         string  `json:"notifyOn"`
 	NotifyEmail      bool    `json:"notifyEmail"`
 	NotifyWebhookURL string  `json:"notifyWebhookUrl"`
+	// TemplateID names the built-in template the bot came from ("" if none).
+	TemplateID string `json:"templateId"`
 }
 
 func toBotDTO(b storage.Bot, conversationID string) botDTO {
@@ -165,6 +170,7 @@ func toBotDTO(b storage.Bot, conversationID string) botDTO {
 		ConversationID: conversationID,
 		BudgetDailyUSD: microsToCap(b.BudgetDailyMicroUSD), BudgetMonthlyUSD: microsToCap(b.BudgetMonthlyMicroUSD),
 		MaxRetries: b.MaxRetries, NotifyOn: b.NotifyOn, NotifyEmail: b.NotifyEmail, NotifyWebhookURL: b.NotifyWebhookURL,
+		TemplateID: b.TemplateID,
 	}
 }
 

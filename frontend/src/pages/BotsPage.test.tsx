@@ -35,6 +35,35 @@ vi.mock("../features/bots/useBots", () => ({
   useMarkNotificationsRead: () => ({ isPending: false, mutate: vi.fn() }),
 }));
 
+// The template gallery has its own tests; keep this page test offline.
+vi.mock("../features/bots/useBotTemplates", () => ({
+  useBotTemplates: () => ({
+    data: {
+      templates: [
+        {
+          id: "morning-briefing",
+          name: "Morning briefing",
+          emoji: "☀️",
+          color: "amber",
+          description: "Your day at a glance",
+          sample: "**Thursday**",
+          instructions: "Write the briefing.",
+          model: "",
+          tools: [],
+          routine: { name: "Morning briefing", schedule: "30 7 * * 1-5", prompt: "Go." },
+          budget: { dailyUsd: 0.5, monthlyUsd: 10 },
+          bot: null,
+        },
+      ],
+      count: 1,
+    },
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
+  useInstantiateBotTemplate: () => ({ isPending: false, mutateAsync: vi.fn() }),
+}));
+
 // BotFormDialog reads the model catalog on mount; keep the test offline.
 vi.mock("../features/chat/useModels", () => ({
   useModels: () => ({
@@ -87,6 +116,13 @@ describe("BotsPage", () => {
     expect(await screen.findByText("Scout")).toBeInTheDocument();
     expect(screen.getByText("track prices")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /New bot/i })).toBeInTheDocument();
+  });
+
+  it("shows the template gallery under the bot list", async () => {
+    renderBotsPage();
+
+    expect(await screen.findByRole("heading", { name: "Start from a template" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create bot from Morning briefing" })).toBeInTheDocument();
   });
 
   it("shows the friendly empty state when there are no bots", async () => {

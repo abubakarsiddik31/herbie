@@ -29,6 +29,13 @@ func newFakeBots() *fakeBots { return &fakeBots{rows: map[string]storage.Bot{}} 
 var _ BotStore = (*fakeBots)(nil)
 
 func (f *fakeBots) Create(_ context.Context, bot storage.Bot) (storage.Bot, error) {
+	if bot.TemplateID != "" {
+		for _, b := range f.rows {
+			if b.UserID == bot.UserID && b.TemplateID == bot.TemplateID {
+				return storage.Bot{}, storage.ErrDuplicate
+			}
+		}
+	}
 	f.nextID++
 	bot.ID = fmt.Sprintf("b-%d", f.nextID)
 	if bot.Emoji == "" {
@@ -50,6 +57,15 @@ func (f *fakeBots) Get(_ context.Context, userID, id string) (storage.Bot, error
 		return storage.Bot{}, storage.ErrNotFound
 	}
 	return bot, nil
+}
+
+func (f *fakeBots) GetByTemplate(_ context.Context, userID, templateID string) (storage.Bot, error) {
+	for _, b := range f.rows {
+		if b.UserID == userID && templateID != "" && b.TemplateID == templateID {
+			return b, nil
+		}
+	}
+	return storage.Bot{}, storage.ErrNotFound
 }
 
 func (f *fakeBots) List(_ context.Context, userID string) ([]storage.Bot, error) {
