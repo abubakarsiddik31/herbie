@@ -57,7 +57,7 @@ func (s *Server) templateToolAvailable(ctx context.Context, userID, name string)
 		ok, _ := s.researchAvailable()
 		return ok
 	case chat.RememberToolName:
-		return s.deps.Memories != nil
+		return s.deps.Memories != nil || s.deps.BotMemories != nil
 	case chat.WriteFileToolName:
 		return s.deps.BotFiles != nil
 	case chat.GmailToolName:

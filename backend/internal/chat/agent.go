@@ -25,8 +25,11 @@ type Deps struct {
 	ListDocs       ListDocsFunc
 	ReadDoc        ReadDocFunc
 	SaveMemory     func(ctx context.Context, fact string) error
-	RecordSearch   func(ctx context.Context, query, kind, provider string, resultsCount int, durationMs int64)
-	AddWebSources  func(results []websearch.Result)
+	// BotMemory backs the bot-scoped remember/forget tools, scoped by BotID;
+	// nil for human chats (remember then uses SaveMemory, the shared memory).
+	BotMemory     BotMemoryOps
+	RecordSearch  func(ctx context.Context, query, kind, provider string, resultsCount int, durationMs int64)
+	AddWebSources func(results []websearch.Result)
 	// Images backs the image tools for the run's conversation; nil when the
 	// feature is off.
 	Images *ImageOps

@@ -93,6 +93,10 @@ type Config struct {
 	// bots do not count toward the limit).
 	MaxBotsPerUser int
 
+	// BotMemoryMaxBytes caps one bot's private memory notes in total
+	// (BOT_MEMORY_MAX_KB, default 4). 0 means the built-in default.
+	BotMemoryMaxBytes int
+
 	// Budget holds the default per-user spend caps and the warning
 	// threshold; admins override caps per user.
 	Budget BudgetConfig
@@ -313,6 +317,13 @@ func Load() (Config, error) {
 	maxBots, err := envInt("MAX_BOTS_PER_USER", 20)
 	if err != nil {
 		return Config{}, err
+	}
+	botMemoryKB, err := envInt("BOT_MEMORY_MAX_KB", 4)
+	if err != nil {
+		return Config{}, err
+	}
+	if botMemoryKB < 1 {
+		return Config{}, fmt.Errorf("BOT_MEMORY_MAX_KB must be at least 1")
 	}
 	botConc, err := envInt("BOT_RUNNER_CONCURRENCY", 2)
 	if err != nil {
@@ -644,6 +655,7 @@ func Load() (Config, error) {
 		ToolAllowPrivateHosts: envBool("TOOL_ALLOW_PRIVATE_HOSTS", false),
 		MaxToolsPerUser:       maxTools,
 		MaxBotsPerUser:        maxBots,
+		BotMemoryMaxBytes:     botMemoryKB * 1024,
 		Budget:                budget,
 
 		BotRunnerEnabled:      envBool("BOT_RUNNER_ENABLED", true),
