@@ -22,6 +22,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/voice"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 	"github.com/abubakarsiddik31/golem/model"
 )
@@ -82,6 +83,10 @@ type ServerDeps struct {
 	// WebSearch provides public web retrieval. Nil = web search disabled:
 	// the web_search tool is not registered.
 	WebSearch websearch.Searcher
+	// STT and TTS are the speech providers. Nil = that half of voice is
+	// unavailable: /api/voice/config reports it and the endpoints answer 503.
+	STT voice.Transcriber
+	TTS voice.Synthesizer
 	// Compactor summarizes hot histories into the run instructions.
 	// Nil = compaction disabled: history passes through verbatim.
 	Compactor *chat.Compactor
@@ -293,6 +298,9 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.privileged(authed, "POST /api/tools", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "create", BodyFields: true, ResultID: true}, http.HandlerFunc(s.handleCreateTool))
 	s.privileged(authed, "PATCH /api/tools/{id}", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "update", PathValues: []string{"id"}, BodyFields: true}, http.HandlerFunc(s.handlePatchTool))
 	s.privileged(authed, "DELETE /api/tools/{id}", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "delete", PathValues: []string{"id"}}, http.HandlerFunc(s.handleDeleteTool))
+	authed.HandleFunc("GET /api/voice/config", s.handleVoiceConfig)
+	authed.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
+	authed.HandleFunc("POST /api/voice/speech", s.handleVoiceSpeech)
 	authed.HandleFunc("GET /api/usage/summary", s.handleUsageSummary)
 	authed.HandleFunc("GET /api/usage/budget", s.handleUsageBudget)
 	authed.HandleFunc("POST /api/documents", s.handleUploadDocument)

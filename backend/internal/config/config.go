@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/voice"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 )
 
@@ -143,6 +144,9 @@ type Config struct {
 	// is provided, the built-in web_search tool is registered.
 	WebSearch                websearch.Config
 	WebSearchRequireApproval bool
+
+	// Voice configures server-side speech-to-text and text-to-speech.
+	Voice voice.Config
 }
 
 // BudgetConfig is the default per-user spend policy. Zero means unlimited;
@@ -305,6 +309,10 @@ func Load() (Config, error) {
 	}
 	if botFileMaxBytes <= 0 {
 		botFileMaxBytes = 262144
+	}
+	voiceCfg, err := loadVoice()
+	if err != nil {
+		return Config{}, err
 	}
 	budget, err := loadBudget()
 	if err != nil {
@@ -535,6 +543,7 @@ func Load() (Config, error) {
 			Timeout:  time.Duration(wsTimeout) * time.Second,
 		},
 		WebSearchRequireApproval: envBool("WEB_SEARCH_REQUIRE_APPROVAL", false),
+		Voice:                    voiceCfg,
 
 		ToolHTTPTimeout:       time.Duration(toolTimeout) * time.Second,
 		ToolHTTPMaxBytes:      envInt64("TOOL_HTTP_MAX_BYTES", 1<<20),
@@ -801,4 +810,36 @@ func splitList(raw string) []string {
 		}
 	}
 	return out
+}
+
+// loadVoice reads the VOICE_* settings. The provider key defaults to the
+// OpenAI key, so setting OPENAI_API_KEY is enough to turn voice on.
+func loadVoice() (voice.Config, error) {
+	sttRate, err := envFloat("VOICE_STT_USD_PER_MINUTE", 0.006)
+	if err != nil {
+		return voice.Config{}, err
+	}
+	ttsRate, err := envFloat("VOICE_TTS_USD_PER_M_CHARS", 15)
+	if err != nil {
+		return voice.Config{}, err
+	}
+	maxChars, err := envInt("VOICE_MAX_TTS_CHARS", 4000)
+	if err != nil {
+		return voice.Config{}, err
+	}
+	if sttRate < 0 || ttsRate < 0 || maxChars <= 0 {
+		return voice.Config{}, errors.New("invalid VOICE_* settings: rates must be >= 0 and VOICE_MAX_TTS_CHARS > 0")
+	}
+	return voice.Config{
+		APIKey:          env("VOICE_API_KEY", os.Getenv("OPENAI_API_KEY")),
+		BaseURL:         env("VOICE_BASE_URL", os.Getenv("OPENAI_BASE_URL")),
+		Disabled:        !envBool("VOICE_ENABLED", true),
+		STTModel:        env("VOICE_STT_MODEL", "whisper-1"),
+		TTSModel:        env("VOICE_TTS_MODEL", "tts-1"),
+		TTSVoice:        env("VOICE_TTS_VOICE", "alloy"),
+		STTPerMinuteUSD: sttRate,
+		TTSPerMCharsUSD: ttsRate,
+		MaxAudioBytes:   envInt64("VOICE_MAX_AUDIO_BYTES", 10<<20),
+		MaxTTSChars:     maxChars,
+	}, nil
 }
