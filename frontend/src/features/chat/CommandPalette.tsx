@@ -34,6 +34,8 @@ interface Props {
   activeConversation: Conversation | undefined;
   onNewChat: () => void;
   onExport: () => void;
+  onExportJson?: () => void;
+  onExportPdf?: () => void;
   onShare: () => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
@@ -58,6 +60,8 @@ export function CommandPalette({
   activeConversation,
   onNewChat,
   onExport,
+  onExportJson,
+  onExportPdf,
   onShare,
   onOpenSettings,
   onOpenShortcuts,
@@ -128,6 +132,12 @@ export function CommandPalette({
           icon: Download,
           run: onExport,
         },
+        ...(onExportJson
+          ? [{ id: "export-chat-json", category: "Actions" as const, title: "Export conversation as JSON", icon: Download, run: onExportJson }]
+          : []),
+        ...(onExportPdf
+          ? [{ id: "export-chat-pdf", category: "Actions" as const, title: "Export conversation as PDF (print)", icon: Download, run: onExportPdf }]
+          : []),
         {
           id: "share-chat",
           category: "Actions",
@@ -219,6 +229,8 @@ export function CommandPalette({
     conversations,
     navigate,
     onExport,
+    onExportJson,
+    onExportPdf,
     onNewChat,
     onOpenPromptLibrary,
     onOpenSettings,
@@ -274,6 +286,11 @@ export function CommandPalette({
             }}
             onKeyDown={handleKeyDown}
             placeholder="Type a command, or search chats and messages…"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="command-palette-list"
+            aria-autocomplete="list"
+            aria-activedescendant={items.length > 0 ? `command-palette-item-${activeIndex}` : undefined}
             aria-label="Command palette input"
             className="h-12 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             autoFocus
@@ -292,28 +309,32 @@ export function CommandPalette({
           )}
         </div>
         {searching && query.trim().length >= 2 && (
-          <p className="border-b px-4 py-1.5 text-[11px] text-muted-foreground">
+          <p role="status" className="border-b px-4 py-1.5 text-[11px] text-muted-foreground">
             {semantic ? "Reranking keyword matches…" : "Searching messages…"}
           </p>
         )}
         {semantic && !searching && searchData?.semantic === false && query.trim().length >= 2 && (
-          <p className="border-b px-4 py-1.5 text-[11px] text-muted-foreground">
+          <p role="status" className="border-b px-4 py-1.5 text-[11px] text-muted-foreground">
             Semantic rerank unavailable; showing keyword order.
           </p>
         )}
         <ScrollArea className="max-h-80">
           <div className="p-2">
             {items.length === 0 ? (
-              <p className="p-4 text-center text-sm text-muted-foreground">No commands found.</p>
+              <p role="status" className="p-4 text-center text-sm text-muted-foreground">No commands found.</p>
             ) : (
-              <div className="space-y-1">
+              <div className="space-y-1" role="listbox" id="command-palette-list" aria-label="Results">
                 {items.map((item, idx) => {
                   const Icon = item.icon;
                   const isSelected = idx === activeIndex;
                   return (
                     <button
                       key={item.id}
+                      id={`command-palette-item-${idx}`}
                       type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      tabIndex={-1}
                       onClick={() => {
                         onOpenChange(false);
                         item.run();

@@ -631,19 +631,94 @@ func newFakeMemories() *fakeMemories {
 var _ MemoryStore = (*fakeMemories)(nil)
 
 func (f *fakeMemories) List(_ context.Context, userID string) ([]storage.Memory, error) {
-	return f.items[userID], nil
+	return sortMems(f.items[userID]), nil
 }
 
-func (f *fakeMemories) Create(_ context.Context, userID, content string) (storage.Memory, error) {
+func (f *fakeMemories) ListActive(_ context.Context, userID, projectID string) ([]storage.Memory, error) {
+	var out []storage.Memory
+	for _, m := range f.items[userID] {
+		if m.Status == storage.MemoryActive && (m.ProjectID == nil || *m.ProjectID == projectID) {
+			out = append(out, m)
+		}
+	}
+	return sortMems(out), nil
+}
+
+// sortMems mirrors the store ordering: pinned first, otherwise insertion order.
+func sortMems(in []storage.Memory) []storage.Memory {
+	out := make([]storage.Memory, 0, len(in))
+	for _, m := range in {
+		if m.Pinned {
+			out = append(out, m)
+		}
+	}
+	for _, m := range in {
+		if !m.Pinned {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (f *fakeMemories) Create(_ context.Context, userID string, in storage.NewMemory) (storage.Memory, bool, error) {
+	if in.Scope == "" {
+		in.Scope = storage.MemoryScopeGlobal
+	}
+	if in.Status == "" {
+		in.Status = storage.MemoryActive
+	}
+	same := func(a, b *string) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
+	for i, m := range f.items[userID] {
+		if storage.MemoryKey(m.Content) == storage.MemoryKey(in.Content) && same(m.ProjectID, in.ProjectID) {
+			if in.Status == storage.MemoryActive {
+				m.Status = storage.MemoryActive
+			}
+			m.Pinned = m.Pinned || in.Pinned
+			f.items[userID][i] = m
+			return m, false, nil
+		}
+	}
 	mem := storage.Memory{
 		ID:        fmt.Sprintf("mem-%d", len(f.items[userID])+1),
 		UserID:    userID,
-		Content:   content,
+		Content:   in.Content,
+		Pinned:    in.Pinned,
+		Scope:     in.Scope,
+		ProjectID: in.ProjectID,
+		Status:    in.Status,
+		Source:    in.Source,
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 	}
 	f.items[userID] = append([]storage.Memory{mem}, f.items[userID]...)
-	return mem, nil
+	return mem, true, nil
+}
+
+func (f *fakeMemories) Update(_ context.Context, userID, id string, p storage.MemoryPatch) (storage.Memory, error) {
+	for i, m := range f.items[userID] {
+		if m.ID != id {
+			continue
+		}
+		if p.Content != nil {
+			m.Content = *p.Content
+		}
+		if p.Pinned != nil {
+			m.Pinned = *p.Pinned
+		}
+		if p.Status != nil {
+			m.Status = *p.Status
+		}
+		if p.Scope != nil {
+			m.Scope = *p.Scope
+			m.ProjectID = nil
+			if m.Scope == storage.MemoryScopeProject {
+				m.ProjectID = p.ProjectID
+			}
+		}
+		f.items[userID][i] = m
+		return m, nil
+	}
+	return storage.Memory{}, storage.ErrNotFound
 }
 
 func (f *fakeMemories) Delete(_ context.Context, userID, memoryID string) error {

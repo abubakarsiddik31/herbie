@@ -3,11 +3,15 @@ package rag
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path"
 	"strings"
 	"sync"
+
+	"github.com/abubakarsiddik31/golem/pdfextract"
 )
 
 // Scored pairs a chunk with its retrieval score (hybrid BM25+vector).
@@ -33,6 +37,33 @@ type VectorStore interface {
 type ObjectUploader interface {
 	Put(ctx context.Context, key, contentType string, r io.Reader, size int64) error
 	Delete(ctx context.Context, key string) error
+}
+
+// ObjectStore is the object-store surface the pipeline needs: keep the
+// original upload, read it back for ingestion, drop it with the document.
+type ObjectStore interface {
+	ObjectUploader
+	Get(ctx context.Context, key string) (io.ReadSeekCloser, error)
+}
+
+// ErrObjectNotFound is what an ObjectStore.Get wraps when the key does not
+// exist. Ingestion treats it as permanent: retrying cannot bring the file back.
+var ErrObjectNotFound = errors.New("object not found")
+
+// PermanentError marks an ingestion failure that no retry can fix (a corrupt
+// file, an empty extraction, a missing original). The queue fails such a
+// document immediately instead of burning its attempts.
+type PermanentError struct{ Err error }
+
+func (e *PermanentError) Error() string { return e.Err.Error() }
+func (e *PermanentError) Unwrap() error { return e.Err }
+
+func permanent(err error) error { return &PermanentError{Err: err} }
+
+// IsPermanent reports whether err, or anything it wraps, is a PermanentError.
+func IsPermanent(err error) bool {
+	var pe *PermanentError
+	return errors.As(err, &pe)
 }
 
 const (
@@ -74,6 +105,9 @@ type UsageReport struct {
 type EmbedUsage struct {
 	InputTokens int
 	Estimated   bool
+	// OCRIn/OCROut are the vision-model tokens spent transcribing scanned
+	// pages; zero when no page was OCR'd.
+	OCRIn, OCROut int
 }
 
 // Service is the RAG vertical: ingest (extract → chunk → embed → index)
@@ -83,15 +117,16 @@ type EmbedUsage struct {
 type Service struct {
 	embed   *Embedder
 	vs      VectorStore
-	objects ObjectUploader
+	objects ObjectStore
 
 	ranker       *Ranker
+	ocr          pdfextract.OCREngine
 	searchCfg    SearchConfig
 	chunkTarget  int
 	chunkOverlap int
 }
 
-func NewService(embed *Embedder, vs VectorStore, objects ObjectUploader) *Service {
+func NewService(embed *Embedder, vs VectorStore, objects ObjectStore) *Service {
 	return &Service{
 		embed:        embed,
 		vs:           vs,
@@ -106,6 +141,14 @@ func NewService(embed *Embedder, vs VectorStore, objects ObjectUploader) *Servic
 // reranking (hybrid order is trimmed to TopK).
 func (s *Service) WithRanker(r *Ranker) *Service {
 	s.ranker = r
+	return s
+}
+
+// WithOCR attaches the engine that transcribes scanned PDF pages. Nil (the
+// default) keeps OCR off: scanned pages are skipped and a document with no
+// readable text fails with a message naming OCR as the missing piece.
+func (s *Service) WithOCR(e pdfextract.OCREngine) *Service {
+	s.ocr = e
 	return s
 }
 
@@ -136,9 +179,41 @@ func (s *Service) IngestWithKey(ctx context.Context, key, userID, documentID, do
 	if err := s.objects.Put(ctx, key, contentType, bytes.NewReader(content), int64(len(content))); err != nil {
 		return 0, EmbedUsage{}, fmt.Errorf("store original: %w", err)
 	}
-	sections, err := ExtractSectionsWithFilename(mime, docTitle, bytes.NewReader(content))
+	return s.index(ctx, key, userID, documentID, docTitle, mime, content)
+}
+
+// IngestStored indexes a document whose original is already in the object
+// store (the upload handler put it there before queueing the work), so a
+// retry never needs the upload bytes again. A missing original is permanent.
+func (s *Service) IngestStored(ctx context.Context, key, userID, documentID, docTitle, mime string) (int, EmbedUsage, error) {
+	obj, err := s.objects.Get(ctx, key)
 	if err != nil {
-		return 0, EmbedUsage{}, fmt.Errorf("extract text: %w", err)
+		if errors.Is(err, ErrObjectNotFound) {
+			return 0, EmbedUsage{}, permanent(fmt.Errorf("original is missing from storage: %w", err))
+		}
+		return 0, EmbedUsage{}, fmt.Errorf("read original: %w", err)
+	}
+	defer obj.Close()
+	content, err := io.ReadAll(obj)
+	if err != nil {
+		if errors.Is(err, ErrObjectNotFound) {
+			return 0, EmbedUsage{}, permanent(fmt.Errorf("original is missing from storage: %w", err))
+		}
+		return 0, EmbedUsage{}, fmt.Errorf("read original: %w", err)
+	}
+	return s.index(ctx, key, userID, documentID, docTitle, mime, content)
+}
+
+// index is the shared extract → chunk → embed → upsert step. The usage is
+// returned even when a later step fails, because the embedding was already
+// paid for. Extraction failures are permanent; provider and index failures
+// are left retryable.
+func (s *Service) index(ctx context.Context, key, userID, documentID, docTitle, mime string, content []byte) (int, EmbedUsage, error) {
+	sections, info, err := ExtractSectionsOCR(mime, docTitle, bytes.NewReader(content), s.ocr)
+	var usage EmbedUsage
+	usage.OCRIn, usage.OCROut = info.OCRUsage.InputTokens, info.OCRUsage.OutputTokens
+	if err != nil {
+		return 0, usage, permanent(fmt.Errorf("extract text: %w", err))
 	}
 	hasText := false
 	for _, sec := range sections {
@@ -148,30 +223,51 @@ func (s *Service) IngestWithKey(ctx context.Context, key, userID, documentID, do
 		}
 	}
 	if !hasText {
-		return 0, EmbedUsage{}, fmt.Errorf("no text extracted from %q", docTitle)
+		if info.Unreadable > 0 && imageFormat(mime) != "" {
+			return 0, usage, permanent(fmt.Errorf("%q is an image and OCR is unavailable: set OCR_MODEL to a vision model to index images", docTitle))
+		}
+		if info.Unreadable > 0 {
+			return 0, usage, permanent(fmt.Errorf("%q is a scanned PDF (%d pages without a text layer) and OCR is unavailable: set OCR_MODEL to a vision model to index scans", docTitle, info.Unreadable))
+		}
+		return 0, usage, permanent(fmt.Errorf("no text extracted from %q", docTitle))
 	}
 	chunks := ChunkSections(documentID, docTitle, sections, s.chunkTarget, s.chunkOverlap)
 	if len(chunks) == 0 {
-		return 0, EmbedUsage{}, fmt.Errorf("no chunks produced from %q", docTitle)
+		return 0, usage, permanent(fmt.Errorf("no chunks produced from %q", docTitle))
 	}
 	res, err := s.embed.EmbedDocuments(ctx, chunkTexts(chunks))
 	if err != nil {
-		return 0, EmbedUsage{}, fmt.Errorf("embed chunks: %w", err)
+		return 0, usage, fmt.Errorf("embed chunks: %w", err)
 	}
+	eu := embedUsage(res.Usage.InputTokens, strings.Join(chunkTexts(chunks), ""))
+	usage.InputTokens, usage.Estimated = eu.InputTokens, eu.Estimated
 	if err := s.vs.DeleteDocument(ctx, documentID); err != nil {
-		return 0, EmbedUsage{}, fmt.Errorf("clear stale vectors: %w", err)
+		return 0, usage, fmt.Errorf("clear stale vectors: %w", err)
 	}
 	if err := s.vs.UpsertChunks(ctx, userID, documentID, docTitle, chunks, res.Vectors); err != nil {
-		return 0, EmbedUsage{}, fmt.Errorf("index chunks: %w", err)
+		return 0, usage, fmt.Errorf("index chunks: %w", err)
 	}
 
-	// Cache the full parsed markdown in the object store (MinIO) in the same folder
-	if parsedText, err := ExtractTextWithFilename(mime, docTitle, bytes.NewReader(content)); err == nil && parsedText != "" {
+	// The parsed markdown and per-page text are best-effort caches: the
+	// content endpoint regenerates the former on demand, and the page preview
+	// falls back to re-extraction, so a failure here must not fail the
+	// document. OCR'd text is only recoverable from these caches (rerunning
+	// OCR costs money), so build both from the sections just read.
+	parsedText := ""
+	if len(info.OCRPages) > 0 {
+		parsedText = sectionsMarkdown(sections)
+	} else if t, err := ExtractTextWithFilename(mime, docTitle, bytes.NewReader(content)); err == nil {
+		parsedText = t
+	}
+	if parsedText != "" {
 		_ = s.objects.Put(ctx, ParsedObjectKey(key), "text/markdown", strings.NewReader(parsedText), int64(len(parsedText)))
 	}
-
-	total := strings.Join(chunkTexts(chunks), "")
-	return len(chunks), embedUsage(res.Usage.InputTokens, total), nil
+	if pages := BuildPages(sections); len(pages) > 0 {
+		if raw, err := json.Marshal(pages); err == nil {
+			_ = s.objects.Put(ctx, PagesObjectKey(key), "application/json", bytes.NewReader(raw), int64(len(raw)))
+		}
+	}
+	return len(chunks), usage, nil
 }
 
 // Search embeds the query, over-retrieves hybrid candidates, widens each
@@ -327,6 +423,15 @@ func ProjectObjectKey(userID, projectID, documentID, filename string) string {
 	return userID + "/projects/" + projectID + "/" + documentID + "/" + filename
 }
 
+// ConversationObjectKey builds the object key for a chat attachment:
+// userID/conversations/conversationID/documentID/filename.
+func ConversationObjectKey(userID, conversationID, documentID, filename string) string {
+	if len(filename) > maxKeyBytes {
+		filename = filename[:maxKeyBytes]
+	}
+	return userID + "/conversations/" + conversationID + "/" + documentID + "/" + filename
+}
+
 // DocumentObjectKey builds the folder-structured object key for global documents:
 // userID/documents/documentID/filename.
 func DocumentObjectKey(userID, documentID, filename string) string {
@@ -351,4 +456,14 @@ func ParsedObjectKey(args ...string) string {
 		return args[0] + "/" + args[1] + "/parsed.md"
 	}
 	return "parsed.md"
+}
+
+// PagesObjectKey is where the per-page text of a paged document (PDF) is
+// cached, next to the original.
+func PagesObjectKey(objectKey string) string {
+	dir := path.Dir(objectKey)
+	if dir == "." || dir == "" {
+		return "pages.json"
+	}
+	return dir + "/pages.json"
 }

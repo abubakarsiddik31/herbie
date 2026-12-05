@@ -79,7 +79,7 @@ func (s *Server) handleSearchMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		offset = n
 	}
-	semantic := r.URL.Query().Get("semantic") == "1" && s.deps.SemanticEmbedder != nil
+	semantic := r.URL.Query().Get("semantic") == "1" && s.deps.SemanticEmbedder != nil && !s.budgetBlocked(r.Context(), userID)
 
 	var hits []storage.SearchHit
 	var hasMore bool

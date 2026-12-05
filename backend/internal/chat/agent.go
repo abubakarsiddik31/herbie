@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/abubakarsiddik31/golem"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 	"github.com/abubakarsiddik31/golem/model"
+	golemtel "github.com/abubakarsiddik31/golem/telemetry"
 	"github.com/abubakarsiddik31/golem/tool"
 )
 
@@ -69,7 +71,54 @@ type Agent struct {
 	registry *ModelRegistry
 	limit    golem.UsageLimit
 	env      ToolEnv
+	opts     AgentOptions
+	// tracer, when set, receives every run's events as spans alongside the
+	// UI sink. Spans root on the observer's own context, so they are not
+	// children of the HTTP request span.
+	tracer golemtel.Tracer
 }
+
+// SetProviderKeys hot-swaps the server provider credentials (admin edits).
+func (a *Agent) SetProviderKeys(keys ProviderKeys) {
+	if a != nil && a.registry != nil {
+		a.registry.SetKeys(keys)
+	}
+}
+
+// TokenCap is the per-run total-token hard stop (0 = none configured).
+func (a *Agent) TokenCap() int { return a.limit.TotalTokens }
+
+func (a *Agent) usageLimit(spec RunSpec) golem.UsageLimit {
+	limit := a.limit
+	if spec.MaxTotalTokens > 0 && (limit.TotalTokens == 0 || spec.MaxTotalTokens < limit.TotalTokens) {
+		limit.TotalTokens = spec.MaxTotalTokens
+	}
+	return limit
+}
+
+// CompactionMeter records the spend of a summarizer call made inside a run.
+type CompactionMeter func(ctx context.Context, userID, conversationID string, usage model.Usage)
+
+// AgentOptions are the optional golem seams an operator can switch on. The
+// zero value changes nothing about a run.
+type AgentOptions struct {
+	// Moderation installs input/output guards when non-nil.
+	Moderation *Moderation
+	// ToolSearchThreshold defers non-core tools behind golem's search_tools
+	// once a run registers more than this many tools; 0 disables.
+	ToolSearchThreshold int
+	// ToolSearchLimit caps tools revealed per search; 0 uses golem's default.
+	ToolSearchLimit int
+	// Compaction backs the run with golem.SummarizeHistory as a safety net for
+	// histories that reach the agent over the compaction threshold (the
+	// request path normally compacts first, making the net a no-op).
+	Compaction      *Compactor
+	CompactionMeter CompactionMeter
+}
+
+// Configure sets the optional seams. Call before serving; the agent is then
+// treated as immutable.
+func (a *Agent) Configure(o AgentOptions) { a.opts = o }
 
 func New(registry *ModelRegistry, usageLimit golem.UsageLimit, env ToolEnv) (*Agent, error) {
 	return &Agent{registry: registry, limit: usageLimit, env: env}, nil
@@ -121,7 +170,7 @@ func ToolSpecs(tools []tool.Tool[Deps]) []model.ToolSpec {
 
 // build assembles the golem agent for one run (or resume) against the
 // conversation's chosen model and system prompt.
-func (a *Agent) build(spec RunSpec, tools []tool.Tool[Deps]) (*golem.Agent[Deps, string], model.StreamingModel, error) {
+func (a *Agent) build(spec RunSpec, tools []tool.Tool[Deps], deps Deps) (*golem.Agent[Deps, string], model.StreamingModel, error) {
 	client, err := a.registry.Resolve(spec)
 	if err != nil {
 		return nil, nil, err
@@ -138,17 +187,32 @@ func (a *Agent) build(spec RunSpec, tools []tool.Tool[Deps]) (*golem.Agent[Deps,
 			maxIter = v
 		}
 	}
+	active, deferred := splitTools(tools, a.opts.ToolSearchThreshold)
 	opts := []golem.Option[Deps, string]{
 		golem.WithInstructions[Deps, string](promptFor(spec, tools)),
-		golem.WithHistoryProcessor[Deps, string](golem.TrimHistory(maxHistoryMessages)),
+		golem.WithHistoryProcessor[Deps, string](a.historyProcessor(deps)),
 		golem.WithMaxAttempts[Deps, string](2),
-		golem.WithUsageLimit[Deps, string](a.limit),
+		golem.WithUsageLimit[Deps, string](a.usageLimit(spec)),
 		golem.WithMaxIterations[Deps, string](maxIter),
 		golem.WithToolRetries[Deps, string](2),
 		golem.WithToolTimeout[Deps, string](a.env.HTTPTimeout + 10*time.Second),
 	}
-	if len(tools) > 0 {
-		opts = append(opts, golem.WithTools[Deps, string](tools...))
+	if len(active) > 0 {
+		opts = append(opts, golem.WithTools[Deps, string](active...))
+	}
+	if len(deferred) > 0 {
+		opts = append(opts, golem.WithDeferredTools[Deps, string](deferred...))
+		if a.opts.ToolSearchLimit > 0 {
+			opts = append(opts, golem.WithToolSearchLimit[Deps, string](a.opts.ToolSearchLimit))
+		}
+	}
+	if len(spec.ContextNotes) > 0 {
+		opts = append(opts, golem.WithPromptContext[Deps, string](promptContextFor(spec.ContextNotes)))
+	}
+	if m := a.opts.Moderation; m != nil && m.Check != nil {
+		opts = append(opts,
+			golem.WithInputGuards[Deps, string](m.inputGuard()),
+			golem.WithOutputGuards[Deps, string](m.outputGuard()))
 	}
 	agent, err := golem.New(client, passthrough, opts...)
 	if err != nil {
@@ -263,18 +327,18 @@ type Outcome struct {
 // caller to classify and persist. Parts are the prompt's image attachments
 // (nil for a text-only turn).
 func (a *Agent) Run(ctx context.Context, deps Deps, history []model.Message, prompt string, parts []model.Part, sink Sink, tools []tool.Tool[Deps], spec RunSpec) (Outcome, error) {
-	agent, client, err := a.build(spec, tools)
+	agent, client, err := a.build(spec, tools, deps)
 	if err != nil {
 		return Outcome{}, err
 	}
 	ctx = withSinkProgress(ctx, sink)
 	var requests int
-	runOpts := []golem.RunOption{golem.WithRunObserver(observe(sink, &requests))}
+	runOpts := append(serverHeldHistory(ctx, deps, history), golem.WithRunObserver(a.observer(sink, &requests)))
 	if len(parts) > 0 {
 		runOpts = append(runOpts, golem.WithPromptParts(parts...))
 	}
 	res, err := agent.RunStreamWithHistory(ctx, golem.RunContext[Deps]{Deps: deps},
-		history, prompt,
+		nil, prompt,
 		onDelta(sink),
 		runOpts...)
 	if err != nil {
@@ -289,15 +353,15 @@ func (a *Agent) Run(ctx context.Context, deps Deps, history []model.Message, pro
 // golem's deferred resume is non-streaming, so the answer reaches the sink as
 // a single delta after the run completes.
 func (a *Agent) RunDeferred(ctx context.Context, deps Deps, history []model.Message, results golem.DeferredResults, sink Sink, tools []tool.Tool[Deps], spec RunSpec) (Outcome, error) {
-	agent, client, err := a.build(spec, tools)
+	agent, client, err := a.build(spec, tools, deps)
 	if err != nil {
 		return Outcome{}, err
 	}
 	ctx = withSinkProgress(ctx, sink)
 	var requests int
 	res, err := agent.RunWithDeferredResults(ctx, golem.RunContext[Deps]{Deps: deps},
-		history, results, "",
-		golem.WithRunObserver(observe(sink, &requests)),
+		nil, results, "",
+		append(serverHeldHistory(ctx, deps, history), golem.WithRunObserver(a.observer(sink, &requests)))...,
 	)
 	if err != nil {
 		return Outcome{}, err
@@ -326,6 +390,30 @@ func onDelta(sink Sink) func(model.Delta) error {
 		}
 		return sink.Delta(d.Content)
 	}
+}
+
+// observer fans one run's events out to the UI sink and, when tracing is on,
+// the span observer. golem takes a single observer, so the fan-out lives here.
+func (a *Agent) observer(sink Sink, requests *int) func(golem.RunEvent) {
+	ui := observe(sink, requests)
+	if a.tracer == nil {
+		return ui
+	}
+	traced := telemetry.AgentObserver(a.tracer)
+	return func(e golem.RunEvent) {
+		ui(e)
+		traced(e)
+	}
+}
+
+// WithTracer returns a copy of the agent that also reports runs as spans.
+func (a *Agent) WithTracer(t golemtel.Tracer) *Agent {
+	if a == nil {
+		return a
+	}
+	cp := *a
+	cp.tracer = t
+	return &cp
 }
 
 func observe(sink Sink, requests *int) func(golem.RunEvent) {
@@ -364,5 +452,5 @@ func (a *Agent) WithRegistry(registry *ModelRegistry) *Agent {
 	if a == nil || registry == nil {
 		return a
 	}
-	return &Agent{registry: registry, limit: a.limit, env: a.env}
+	return &Agent{registry: registry, limit: a.limit, env: a.env, opts: a.opts, tracer: a.tracer}
 }

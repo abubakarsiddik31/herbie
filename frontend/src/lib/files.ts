@@ -6,10 +6,16 @@ export interface AttachedFile {
   size: number;
   type: string;
   content: string;
+  /** The original, kept so it can be persisted as a conversation document. */
+  file?: File;
+  /** Too large to inline: only the indexed copy (search_documents) carries it. */
+  persistOnly?: boolean;
 }
 
 export const MAX_ATTACHED_FILES = 3;
-export const MAX_FILE_SIZE_BYTES = 10 << 20; // 10 MB
+export const MAX_FILE_SIZE_BYTES = 10 << 20; // 10 MB: largest file read inline
+// Larger files are persisted and indexed instead (backend ATTACHMENT_MAX_BYTES).
+export const MAX_PERSISTED_FILE_BYTES = 50 << 20;
 export const MAX_ATTACHED_CHARS = 400_000; // ~100K tokens (4 chars per token)
 
 export const BINARY_DOC_EXTENSIONS = new Set(["pdf", "docx", "xlsx", "pptx"]);
@@ -29,12 +35,26 @@ export function isSupportedDocOrCodeFile(file: File): boolean {
   return false;
 }
 
+function persistOnlyFile(file: File, ext: string): AttachedFile {
+  return {
+    id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name: file.name,
+    size: file.size,
+    type: file.type || ext,
+    content: "",
+    file,
+    persistOnly: true,
+  };
+}
+
 export async function processAttachedFile(file: File): Promise<AttachedFile> {
-  if (file.size > MAX_FILE_SIZE_BYTES) {
-    throw new Error(`${file.name} exceeds maximum size of 10 MB`);
+  if (file.size > MAX_PERSISTED_FILE_BYTES) {
+    throw new Error(`${file.name} exceeds maximum size of ${MAX_PERSISTED_FILE_BYTES >> 20} MB`);
   }
 
   const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  // Too big to read inline: index it instead and let the model retrieve from it.
+  if (file.size > MAX_FILE_SIZE_BYTES) return persistOnlyFile(file, ext);
 
   let content: string;
   if (BINARY_DOC_EXTENSIONS.has(ext)) {
@@ -51,9 +71,7 @@ export async function processAttachedFile(file: File): Promise<AttachedFile> {
 
   content = content.replace(/\0/g, "");
 
-  if (content.length > MAX_ATTACHED_CHARS) {
-    throw new Error(`${file.name} exceeds 100K token limit (~${Math.round(content.length / 4).toLocaleString()} tokens). Please upload it to Projects or Documents for retrieval.`);
-  }
+  if (content.length > MAX_ATTACHED_CHARS) return persistOnlyFile(file, ext);
 
   return {
     id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -61,6 +79,7 @@ export async function processAttachedFile(file: File): Promise<AttachedFile> {
     size: file.size,
     type: file.type || ext,
     content,
+    file,
   };
 }
 
@@ -69,6 +88,10 @@ export function formatPromptWithFiles(prompt: string, files: AttachedFile[]): st
 
   const parts: string[] = [];
   for (const f of files) {
+    if (f.persistOnly) {
+      parts.push(`[Attached file "${f.name}" is too large to include here. It is being indexed: use list_documents, search_documents and read_document to read it.]`);
+      continue;
+    }
     const ext = f.name.split(".").pop()?.toLowerCase() || "";
     parts.push(`--- File: ${f.name} ---\n\`\`\`${ext}\n${f.content}\n\`\`\``);
   }
@@ -80,6 +103,44 @@ export function formatPromptWithFiles(prompt: string, files: AttachedFile[]): st
   }
 
   return parts.join("\n\n");
+}
+
+export interface PersistedAttachment {
+  id: string;
+  filename: string;
+  status: "pending" | "processing" | "ready" | "failed";
+  error?: string;
+}
+
+/** Persists a file as a document scoped to the conversation and queues it for ingestion. */
+export async function uploadAttachment(conversationId: string, file: File): Promise<PersistedAttachment> {
+  const form = new FormData();
+  form.append("file", file);
+  return apiFetch<PersistedAttachment>(`/api/conversations/${conversationId}/attachments`, { method: "POST", body: form });
+}
+
+export async function listAttachments(conversationId: string): Promise<PersistedAttachment[]> {
+  const res = await apiFetch<{ attachments: PersistedAttachment[] }>(`/api/conversations/${conversationId}/attachments`);
+  return res.attachments;
+}
+
+/** Polls until every id is ready or failed, or the timeout passes. Returns the ids still unfinished. */
+export async function waitForAttachments(
+  conversationId: string,
+  ids: string[],
+  { timeoutMs = 30_000, intervalMs = 1_500 }: { timeoutMs?: number; intervalMs?: number } = {},
+): Promise<string[]> {
+  const deadline = Date.now() + timeoutMs;
+  let open = ids;
+  while (open.length > 0 && Date.now() < deadline) {
+    const rows = await listAttachments(conversationId);
+    open = open.filter((id) => {
+      const r = rows.find((x) => x.id === id);
+      return !r || (r.status !== "ready" && r.status !== "failed");
+    });
+    if (open.length > 0) await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return open;
 }
 
 export interface ExtractedFile {

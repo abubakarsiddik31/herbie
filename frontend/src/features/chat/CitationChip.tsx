@@ -166,7 +166,7 @@ export function CitationChip({
                     }}
                     className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
                   >
-                    <span>View document</span>
+                    <span>{source && source.page > 0 ? `View page ${source.page}` : "View document"}</span>
                     <ExternalLink className="size-3" />
                   </button>
                 </div>

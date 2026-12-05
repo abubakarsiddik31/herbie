@@ -144,6 +144,16 @@ Then set in `.env`:
 RAG_ENABLED=true
 ```
 
+#### Chat attachments
+With RAG on, files attached to a chat (picker, paste, or drag-drop onto the composer) are also saved as
+documents and ingested, so they stay retrievable in later turns. In a plain chat they are scoped to that
+conversation (searched only there, deleted with it); in a project chat they join the project's corpus.
+Files over the 10 MB inline limit are indexed instead of inlined, up to `ATTACHMENT_MAX_BYTES` (50 MB).
+Per-user caps: `ATTACHMENT_MAX_PER_USER` and `ATTACHMENT_MAX_BYTES_PER_USER` (on top of `MAX_DOCS_PER_USER`
+/ `MAX_DOC_BYTES_PER_USER`). Images are indexed via `OCR_MODEL` and rejected when it is unset. Uploads are
+refused for suspended or over-budget accounts (user budgets). API: `POST/GET /api/conversations/{id}/attachments`
+(multipart `file`, optional `scope` = `auto` | `conversation` | `library`).
+
 ### Web Search Providers
 Configure your preferred search engine in `.env`:
 ```env
@@ -174,6 +184,19 @@ Bots are persistent, always-on teammates with their own identity, instructions, 
 Tuning knobs (see `.env.example`): `BOT_RUNNER_ENABLED`, `BOT_RUNNER_CONCURRENCY`, `BOT_RUNNER_POLL_MS`, `BOT_ROUTINE_TICK_MS`, `MAX_BOTS_PER_USER`, `MAX_ROUTINES_PER_BOT`, `BOT_FILE_MAX_BYTES`.
 
 ---
+
+## Per-user budgets
+
+Operators can cap spend per user without code changes. Set instance-wide defaults with
+`BUDGET_DEFAULT_DAILY_TOKENS`, `BUDGET_DEFAULT_MONTHLY_TOKENS`, `BUDGET_DEFAULT_DAILY_USD`,
+`BUDGET_DEFAULT_MONTHLY_USD` (all default to `0` = unlimited) and `BUDGET_WARN_PERCENT`
+(default `80`). Windows are UTC calendar days and months and are computed from the existing
+usage ledger. Admins override caps per user (blank inherits the default, `0` is unlimited) and
+suspend or unsuspend accounts from **User budgets** in the sidebar, or via
+`PUT /api/admin/users/{id}/budget` and `POST /api/admin/users/{id}/(un)suspend`. Chat, compare,
+bots and workflows are refused with `429 budget_exceeded` once a cap is reached; suspended users get
+`403 account_suspended` but can still export or delete their data. Users see their own state at
+`GET /api/usage/budget`, a warning banner past the threshold, and a meter on the Usage page.
 
 ## Testing & Quality Gates
 
@@ -240,3 +263,7 @@ We welcome contributions from the open-source community! Please review our [Cont
 ## License
 
 Herbie is open-source software licensed under the [MIT License](LICENSE).
+
+### Golem seams
+
+Moderation guards, tool search for large catalogs, server-held history, prompt-context summaries and OpenAI reasoning replay are documented in [docs/golem-seams.md](docs/golem-seams.md).

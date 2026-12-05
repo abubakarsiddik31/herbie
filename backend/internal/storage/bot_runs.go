@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -155,6 +156,15 @@ func (r *BotRuns) ClaimNext(ctx context.Context) (*BotRun, error) {
 	}
 	run.Status = "running"
 	return run, nil
+}
+
+// CountQueued is the runner's backlog: runs waiting to be claimed.
+func (r *BotRuns) CountQueued(ctx context.Context) (int, error) {
+	var n int
+	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM bot_runs WHERE status='queued'`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count queued bot runs: %w", err)
+	}
+	return n, nil
 }
 
 // SetWaitingApproval parks a run whose tool call is awaiting user approval.

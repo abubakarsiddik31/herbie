@@ -392,7 +392,7 @@ export function AppSidebar() {
             />
           )}
           <span className="truncate">{displayTitle}</span>
-          {c.pinnedAt && <Pin className="size-3 shrink-0 text-primary/70" aria-label="Pinned" />}
+          {c.pinnedAt && <Pin className="size-3 shrink-0 text-primary/70" role="img" aria-label="Pinned" />}
         </button>
         <div
           className={cn(
@@ -412,7 +412,7 @@ export function AppSidebar() {
                 size="icon-xs"
                 aria-label={`Options for ${displayTitle}`}
                 className={cn(
-                  "size-6 rounded-md hover:bg-background/80 hover:text-foreground text-muted-foreground transition-all",
+                  "size-6 max-md:size-9 rounded-md hover:bg-background/80 hover:text-foreground text-muted-foreground transition-all",
                   isSelected ? "text-sidebar-accent-foreground" : ""
                 )}
                 onClick={(e) => e.stopPropagation()}
@@ -863,6 +863,38 @@ export function AppSidebar() {
             <Gauge className="size-3.5 shrink-0" />
             <span className="flex-1">Usage</span>
           </Link>
+
+          {user?.role === "admin" && (
+            <Link
+              to="/admin/budgets"
+              onClick={() => setMobileOpen(false)}
+              className={cn(
+                "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                isNavActive("/admin/budgets")
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold"
+                  : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+              )}
+            >
+              <Gauge className="size-3.5 shrink-0" />
+              <span className="flex-1">User budgets</span>
+            </Link>
+          )}
+
+          {user?.role === "admin" && (
+            <Link
+              to="/admin/providers"
+              onClick={() => setMobileOpen(false)}
+              className={cn(
+                "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                isNavActive("/admin/providers")
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold"
+                  : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+              )}
+            >
+              <Gauge className="size-3.5 shrink-0" />
+              <span className="flex-1">Providers & quotas</span>
+            </Link>
+          )}
         </div>
 
         {/* Search bar */}
