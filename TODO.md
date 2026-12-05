@@ -71,7 +71,7 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 - [x] Artifacts/Canvas 2.0 (#35): editable documents, downloadable MD/PDF/DOCX/XLSX/PPTX, iterate on generated files; reuses the existing HTML/SVG/Mermaid preview.
 - [x] Image generation and editing (#37, OpenAI + Gemini; no local provider), gallery, image-aware follow-ups.
 - [x] Audio (#40, see docs/audio.md): TTS voices, podcast/meeting transcription, audio messages, read-aloud for long documents.
-- [ ] Connectors: Google Drive, Notion, Gmail, Slack, Obsidian; scheduled digests/briefings; email/Slack/WhatsApp assistant channels.
+- [x] Connectors (#42, see docs/connectors.md): Google Drive, Gmail, Notion (MCP), Obsidian (custom MCP), Slack posting + assistant channel; scheduled digests on the cron scheduler. Remaining: email/WhatsApp channels, project-scoped imports, built-in Obsidian connector, richer Slack formatting.
 - [ ] Collaboration: teams/workspaces, shared projects, roles, comments, presence.
 - [ ] Public API: API keys, OpenAI-compatible chat endpoint, webhooks, MCP app marketplace.
 - [ ] Reach: PWA/installable app, push notifications, i18n, accessibility audit, native mobile shells.
