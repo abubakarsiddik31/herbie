@@ -43,7 +43,7 @@ type BotRunStore interface {
 	SetRetry(ctx context.Context, id string, attempt int, notBefore time.Time, inputTokens, outputTokens, requests int, costMicroUsd int64, runErr string) error
 	SpendSince(ctx context.Context, botID string, since time.Time) (int64, error)
 	UpdateActivity(ctx context.Context, id string, activity []byte) error
-	RecoverRunning(ctx context.Context) error
+	RecoverRunning(ctx context.Context, maxAttempts int) (requeued, failed int, err error)
 	HasActiveForConversation(ctx context.Context, userID, conversationID string) (bool, error)
 }
 
@@ -56,6 +56,10 @@ const (
 	// botActivityFlushInterval is the live-progress cadence for the run's
 	// activity journal while it executes (pause/finish/cancel flush too).
 	botActivityFlushInterval = 2 * time.Second
+	// maxBotRecoverAttempts caps how many times boot recovery may requeue a
+	// stranded run: past it the run fails instead, so a run that
+	// deterministically kills the process cannot crash-loop forever.
+	maxBotRecoverAttempts = 10
 )
 
 // botRunner drains the bot run queue in-process. One goroutine per active
@@ -102,8 +106,10 @@ func (s *Server) StartBotRunner(parent context.Context) {
 		r.poll = 2 * time.Second
 	}
 	s.runner.Store(r)
-	if err := s.deps.BotRuns.RecoverRunning(parent); err != nil {
+	if rq, f, err := s.deps.BotRuns.RecoverRunning(parent, maxBotRecoverAttempts); err != nil {
 		s.deps.Log.Error("bot run recover", "err", err)
+	} else if rq+f > 0 {
+		s.deps.Log.Info("bot runs recovered", "requeued", rq, "failed", f)
 	}
 	go r.loop(parent)
 	// The routine scheduler rides the same lifecycle (and wake channel) as

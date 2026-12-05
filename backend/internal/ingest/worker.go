@@ -5,6 +5,7 @@ package ingest
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -198,6 +199,15 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 		}
 		return true, nil
 	}
+	w.process(ctx, doc)
+	return true, nil
+}
+
+// process ingests one claimed document. A panic in a parser (pdf/docx/xlsx)
+// is converted to a permanent failure: without the recover, a poison file
+// takes down the whole API process — and after recovery it would do so again
+// for every retry (M8).
+func (w *Worker) process(ctx context.Context, doc *storage.Document) {
 	ictx := ctx
 	if pq, ok := w.q.(ProgressQueue); ok && rag.IsMediaMime(doc.Mime) {
 		ictx = rag.WithProgress(ctx, func(pct int) {
@@ -208,19 +218,33 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 			}
 		})
 	}
-	chunks, usage, ierr := w.idx.IngestStored(ictx, doc.ObjectKey, doc.UserID, doc.ID, doc.Filename, doc.Mime)
-	if w.usage != nil && (usage.InputTokens > 0 || usage.OCRIn > 0 || usage.OCROut > 0 || usage.STTSeconds > 0) {
-		w.usage(ctx, *doc, usage)
-	}
-	// Finish with a context that survives shutdown so a claimed document is
-	// never left to wait for the lease.
+	var (
+		chunks int
+		usage  rag.EmbedUsage
+		ierr   error
+	)
+	func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				w.log.Error("ingest panic", "document", doc.ID, "attempt", doc.Attempts, "panic", rec)
+				ierr = rag.Permanent(fmt.Errorf("ingest panic: %v", rec))
+			}
+		}()
+		chunks, usage, ierr = w.idx.IngestStored(ictx, doc.ObjectKey, doc.UserID, doc.ID, doc.Filename, doc.Mime)
+	}()
+	// Finish (and record spend) with a context that survives shutdown so a
+	// claimed document is never left to wait for the lease, and the
+	// interrupted attempt's embed/OCR cost still lands in the ledger (M8).
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	if w.usage != nil && (usage.InputTokens > 0 || usage.OCRIn > 0 || usage.OCROut > 0 || usage.STTSeconds > 0) {
+		w.usage(fctx, *doc, usage)
+	}
 	if ierr == nil {
 		if _, err := w.q.CompleteIngest(fctx, doc.ID, doc.Attempts, chunks); err != nil {
 			w.log.Error("ingest complete", "document", doc.ID, "err", err)
 		}
-		return true, nil
+		return
 	}
 	var retryAt *time.Time
 	if !rag.IsPermanent(ierr) && doc.Attempts < w.cfg.MaxAttempts {
@@ -231,5 +255,4 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	if _, err := w.q.FailIngest(fctx, doc.ID, doc.Attempts, ierr.Error(), retryAt); err != nil {
 		w.log.Error("ingest fail-record", "document", doc.ID, "err", err)
 	}
-	return true, nil
 }

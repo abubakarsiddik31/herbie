@@ -156,7 +156,7 @@ func (s *Server) externalMCPTools(ctx context.Context, userID string, rec storag
 				if s.deps.Audits != nil {
 					_ = s.deps.Audits.RecordToolAudit(c, storage.ToolAuditLog{
 						UserID: userID, CallerType: "chat_agent", CallerID: rec.ID,
-						ToolName: toolName, Action: "execute", InputSummary: string(args),
+						ToolName: toolName, Action: "execute", InputSummary: auditArgsSummary(args),
 						Status: status, Error: errStr, DurationMs: dur, CreatedAt: time.Now(),
 					})
 				}

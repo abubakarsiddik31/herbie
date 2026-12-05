@@ -213,16 +213,22 @@ func (f *fakeBotRuns) UpdateActivity(_ context.Context, id string, activity []by
 	return storage.ErrNotFound
 }
 
-func (f *fakeBotRuns) RecoverRunning(context.Context) error {
+func (f *fakeBotRuns) RecoverRunning(_ context.Context, maxAttempts int) (requeued, failed int, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, r := range f.rows {
 		if r.Status == "running" || r.Status == "waiting_approval" {
-			r.Status = "queued"
+			if r.Attempt >= maxAttempts {
+				r.Status = "failed"
+				failed++
+			} else {
+				r.Status = "queued"
+				requeued++
+			}
 			r.StartedAt = nil
 		}
 	}
-	return nil
+	return requeued, failed, nil
 }
 
 func (f *fakeBotRuns) HasActiveForConversation(_ context.Context, userID, conversationID string) (bool, error) {
@@ -580,8 +586,8 @@ func TestRunnerShutdownLeavesParkedRun(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	// And the next boot's recovery requeues it.
-	if err := runs.RecoverRunning(context.Background()); err != nil {
-		t.Fatal(err)
+	if rq, f, err := runs.RecoverRunning(context.Background(), maxBotRecoverAttempts); err != nil || rq != 1 || f != 0 {
+		t.Fatalf("recover: requeued=%d failed=%d err=%v", rq, f, err)
 	}
 	got, err := runs.Get(context.Background(), "u-1", run.ID)
 	if err != nil {
@@ -798,8 +804,8 @@ func TestRunnerShutdownDuringEarlySetupLeavesRun(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	// The next boot's recovery requeues it.
-	if err := runs.RecoverRunning(context.Background()); err != nil {
-		t.Fatal(err)
+	if rq, f, err := runs.RecoverRunning(context.Background(), maxBotRecoverAttempts); err != nil || rq != 1 || f != 0 {
+		t.Fatalf("recover: requeued=%d failed=%d err=%v", rq, f, err)
 	}
 	got, err := runs.Get(context.Background(), "u-1", run.ID)
 	if err != nil || got.Status != "queued" {

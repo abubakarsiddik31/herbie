@@ -175,17 +175,16 @@ func TestDueScheduledWorkflows(t *testing.T) {
 	now := time.Date(2026, 3, 1, 12, 7, 0, 0, time.UTC)
 	longAgo := now.Add(-time.Hour)
 	recent := now.Add(-2 * time.Minute)
-	mk := func(id, trig, cron string, active bool, last *time.Time) storage.Workflow {
-		return storage.Workflow{ID: id, TriggerType: trig, ScheduleCron: cron, ScheduleTimezone: "UTC",
-			IsActive: active, CreatedAt: longAgo, LastScheduledAt: last}
+	mk := func(id, cron string, last *time.Time) storage.ScheduledWorkflow {
+		return storage.ScheduledWorkflow{ID: id, ScheduleCron: cron, ScheduleTimezone: "UTC",
+			CreatedAt: longAgo, LastScheduledAt: last}
 	}
-	list := []storage.Workflow{
-		mk("due", "schedule", "*/5 * * * *", true, &longAgo),
-		mk("not-due", "schedule", "0 * * * *", true, &recent),
-		mk("inactive", "schedule", "* * * * *", false, &longAgo),
-		mk("manual", "manual", "* * * * *", true, &longAgo),
-		mk("bad-cron", "schedule", "garbage", true, &longAgo),
-		mk("never-fired", "schedule", "*/5 * * * *", true, nil), // falls back to created_at
+	list := []storage.ScheduledWorkflow{
+		mk("due", "*/5 * * * *", &longAgo),
+		mk("not-due", "0 * * * *", &recent),
+		mk("bad-cron", "garbage", &longAgo),
+		mk("empty-cron", "  ", &longAgo),
+		mk("never-fired", "*/5 * * * *", nil), // falls back to created_at
 	}
 	got := map[string]bool{}
 	for _, w := range dueScheduledWorkflows(list, now) {
@@ -234,5 +233,36 @@ func TestFireDueWorkflowsRunsOnceAndClaims(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if runs, _ := store.ListRuns(t.Context(), wf.ID, "test-user-id", 10); len(runs) != 1 {
 		t.Fatalf("scheduler double-fired: %d runs", len(runs))
+	}
+}
+
+// M2: a full concurrency slot must not consume the occurrence — the slot is
+// acquired before the claim, so a busy scheduler leaves the workflow due for
+// the next tick.
+func TestFireDueWorkflowsFullSlotSkipsClaim(t *testing.T) {
+	store := newFakeWorkflowStore()
+	srv := newWorkflowServerForScheduler(store)
+
+	nodes, edges := graph("tick")
+	nb, _ := json.Marshal(nodes)
+	eb, _ := json.Marshal(edges)
+	past := time.Now().Add(-time.Hour)
+	wf, _ := store.Create(t.Context(), storage.Workflow{
+		UserID: "test-user-id", Name: "cron", TriggerType: "schedule", ScheduleCron: "* * * * *",
+		ScheduleTimezone: "UTC", IsActive: true, Nodes: nb, Edges: eb,
+	})
+	wf.LastScheduledAt = &past
+	store.workflows[wf.ID] = wf
+
+	full := make(chan struct{}, 1)
+	full <- struct{}{} // the one slot is taken
+	srv.fireDueWorkflows(t.Context(), time.Now(), full)
+
+	got := store.workflows[wf.ID]
+	if got.LastScheduledAt == nil || !got.LastScheduledAt.Equal(past) {
+		t.Fatalf("last_scheduled_at consumed despite a full slot: %v", got.LastScheduledAt)
+	}
+	if runs, _ := store.ListRuns(t.Context(), wf.ID, "test-user-id", 10); len(runs) != 0 {
+		t.Fatalf("runs = %d, want none", len(runs))
 	}
 }

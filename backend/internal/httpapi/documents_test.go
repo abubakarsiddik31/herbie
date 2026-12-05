@@ -710,3 +710,26 @@ func TestGetDocumentPage(t *testing.T) {
 		t.Fatalf("unknown doc: %d", rec.Code)
 	}
 }
+
+// S-10: an upload whose whole multipart body exceeds the cap is refused with
+// 413 by the MaxBytesReader before the form spills into temp files.
+func TestUploadDocumentBodyCapRefusedEarly(t *testing.T) {
+	h, token, _, _, _, _ := newDocsServer(t, 1<<20)
+	content := strings.Repeat("a", (2<<20)+(128<<10)) // over the 1 MiB doc cap + 1 MiB framing headroom
+	rec := uploadDoc(t, h, token, "big.md", content)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status %d, want 413: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "pending") {
+		t.Fatal("oversized upload must not create a document row")
+	}
+}
+
+// S-10: the extract-text endpoint caps its body at the 10 MiB form limit.
+func TestExtractTextBodyCap413(t *testing.T) {
+	h, token, _, _, _, _ := newDocsServer(t, 20<<20)
+	rec := uploadDocToPath(t, h, "/api/extract-text", token, "big.csv", strings.Repeat("a", (12<<20)))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status %d, want 413", rec.Code)
+	}
+}

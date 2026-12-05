@@ -101,16 +101,16 @@ func (u *Usage) RecordSearch(ctx context.Context, s SearchQuery) error {
 type KindModelRow struct {
 	Kind         string
 	Model        string
-	InputTokens  int
-	OutputTokens int
+	InputTokens  int64
+	OutputTokens int64
 	Requests     int
 	CostMicros   int64
 }
 
 type DailyRow struct {
 	Day          time.Time
-	InputTokens  int
-	OutputTokens int
+	InputTokens  int64
+	OutputTokens int64
 	CostMicros   int64
 }
 
@@ -143,7 +143,7 @@ type Summary struct {
 type DocumentSpend struct {
 	DocumentID  string
 	Filename    string
-	InputTokens int
+	InputTokens int64
 	CostMicros  int64
 }
 
@@ -155,7 +155,7 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 	sum.Searches.TopQueries = []SearchQueryCount{}
 
 	rows, err := u.pool.Query(ctx,
-		`SELECT kind, model, SUM(input_tokens)::int, SUM(output_tokens)::int,
+		`SELECT kind, model, SUM(input_tokens)::bigint, SUM(output_tokens)::bigint,
 		        COALESCE(SUM(requests),0)::int, SUM(cost_micro_usd)
 		 FROM usage_events
 		 WHERE user_id = $1 AND created_at > now() - make_interval(days => $2)
@@ -175,8 +175,8 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 		return sum, err
 	}
 	rows2, err := u.pool.Query(ctx,
-		`SELECT date_trunc('day', created_at)::date, COALESCE(SUM(input_tokens),0)::int,
-		        COALESCE(SUM(output_tokens),0)::int, COALESCE(SUM(cost_micro_usd),0)
+		`SELECT date_trunc('day', created_at)::date, COALESCE(SUM(input_tokens),0)::bigint,
+		        COALESCE(SUM(output_tokens),0)::bigint, COALESCE(SUM(cost_micro_usd),0)
 		 FROM usage_events
 		 WHERE user_id = $1 AND created_at > now() - make_interval(days => $2)
 		 GROUP BY 1 ORDER BY 1`, userID, days)
@@ -196,7 +196,7 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 	}
 	rows3, err := u.pool.Query(ctx,
 		`SELECT u.document_id, COALESCE(MIN(d.filename), '(deleted)'),
-		        COALESCE(SUM(u.input_tokens),0)::int, COALESCE(SUM(u.cost_micro_usd),0)
+		        COALESCE(SUM(u.input_tokens),0)::bigint, COALESCE(SUM(u.cost_micro_usd),0)
 		 FROM usage_events u LEFT JOIN documents d ON d.id = u.document_id
 		 WHERE u.user_id = $1 AND u.kind = 'embedding' AND u.document_id IS NOT NULL
 		   AND u.created_at > now() - make_interval(days => $2)
@@ -216,26 +216,33 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 		return sum, err
 	}
 
-	// Search queries breakdown and analysis
+	// Search queries breakdown and analysis. Every secondary query
+	// propagates its error: a silent failure used to show the page with
+	// zeros, hiding real spend from the operator.
 	rowsSearchTotals, err := u.pool.Query(ctx,
 		`SELECT kind, COUNT(*)::int
 		 FROM search_queries
 		 WHERE user_id = $1 AND created_at > now() - make_interval(days => $2)
 		 GROUP BY kind`, userID, days)
-	if err == nil {
-		defer rowsSearchTotals.Close()
-		for rowsSearchTotals.Next() {
-			var k string
-			var count int
-			if err := rowsSearchTotals.Scan(&k, &count); err == nil {
-				sum.Searches.TotalQueries += count
-				if k == "web_search" {
-					sum.Searches.WebQueries += count
-				} else if k == "document_search" {
-					sum.Searches.DocQueries += count
-				}
-			}
+	if err != nil {
+		return sum, fmt.Errorf("usage search totals: %w", err)
+	}
+	defer rowsSearchTotals.Close()
+	for rowsSearchTotals.Next() {
+		var k string
+		var count int
+		if err := rowsSearchTotals.Scan(&k, &count); err != nil {
+			return sum, fmt.Errorf("scan usage search totals: %w", err)
 		}
+		sum.Searches.TotalQueries += count
+		if k == "web_search" {
+			sum.Searches.WebQueries += count
+		} else if k == "document_search" {
+			sum.Searches.DocQueries += count
+		}
+	}
+	if err := rowsSearchTotals.Err(); err != nil {
+		return sum, fmt.Errorf("usage search totals: %w", err)
 	}
 
 	rowsProviders, err := u.pool.Query(ctx,
@@ -243,14 +250,19 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 		 FROM search_queries
 		 WHERE user_id = $1 AND created_at > now() - make_interval(days => $2)
 		 GROUP BY provider ORDER BY 2 DESC`, userID, days)
-	if err == nil {
-		defer rowsProviders.Close()
-		for rowsProviders.Next() {
-			var pc SearchProviderCount
-			if err := rowsProviders.Scan(&pc.Provider, &pc.Count); err == nil {
-				sum.Searches.ByProvider = append(sum.Searches.ByProvider, pc)
-			}
+	if err != nil {
+		return sum, fmt.Errorf("usage search providers: %w", err)
+	}
+	defer rowsProviders.Close()
+	for rowsProviders.Next() {
+		var pc SearchProviderCount
+		if err := rowsProviders.Scan(&pc.Provider, &pc.Count); err != nil {
+			return sum, fmt.Errorf("scan usage search providers: %w", err)
 		}
+		sum.Searches.ByProvider = append(sum.Searches.ByProvider, pc)
+	}
+	if err := rowsProviders.Err(); err != nil {
+		return sum, fmt.Errorf("usage search providers: %w", err)
 	}
 
 	rowsSearchDaily, err := u.pool.Query(ctx,
@@ -258,18 +270,23 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 		 FROM search_queries
 		 WHERE user_id = $1 AND created_at > now() - make_interval(days => $2)
 		 GROUP BY 1 ORDER BY 1`, userID, days)
-	if err == nil {
-		defer rowsSearchDaily.Close()
-		for rowsSearchDaily.Next() {
-			var t time.Time
-			var count int
-			if err := rowsSearchDaily.Scan(&t, &count); err == nil {
-				sum.Searches.Daily = append(sum.Searches.Daily, SearchDailyCount{
-					Day:   t.Format("2006-01-02"),
-					Count: count,
-				})
-			}
+	if err != nil {
+		return sum, fmt.Errorf("usage search daily: %w", err)
+	}
+	defer rowsSearchDaily.Close()
+	for rowsSearchDaily.Next() {
+		var t time.Time
+		var count int
+		if err := rowsSearchDaily.Scan(&t, &count); err != nil {
+			return sum, fmt.Errorf("scan usage search daily: %w", err)
 		}
+		sum.Searches.Daily = append(sum.Searches.Daily, SearchDailyCount{
+			Day:   t.Format("2006-01-02"),
+			Count: count,
+		})
+	}
+	if err := rowsSearchDaily.Err(); err != nil {
+		return sum, fmt.Errorf("usage search daily: %w", err)
 	}
 
 	rowsRecent, err := u.pool.Query(ctx,
@@ -277,14 +294,19 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 		 FROM search_queries
 		 WHERE user_id = $1 AND created_at > now() - make_interval(days => $2)
 		 ORDER BY created_at DESC LIMIT 20`, userID, days)
-	if err == nil {
-		defer rowsRecent.Close()
-		for rowsRecent.Next() {
-			var qi SearchQueryItem
-			if err := rowsRecent.Scan(&qi.ID, &qi.Query, &qi.Kind, &qi.Provider, &qi.ResultsCount, &qi.DurationMs, &qi.CreatedAt, &qi.ConversationID); err == nil {
-				sum.Searches.Recent = append(sum.Searches.Recent, qi)
-			}
+	if err != nil {
+		return sum, fmt.Errorf("usage search recent: %w", err)
+	}
+	defer rowsRecent.Close()
+	for rowsRecent.Next() {
+		var qi SearchQueryItem
+		if err := rowsRecent.Scan(&qi.ID, &qi.Query, &qi.Kind, &qi.Provider, &qi.ResultsCount, &qi.DurationMs, &qi.CreatedAt, &qi.ConversationID); err != nil {
+			return sum, fmt.Errorf("scan usage search recent: %w", err)
 		}
+		sum.Searches.Recent = append(sum.Searches.Recent, qi)
+	}
+	if err := rowsRecent.Err(); err != nil {
+		return sum, fmt.Errorf("usage search recent: %w", err)
 	}
 
 	rowsTop, err := u.pool.Query(ctx,
@@ -292,14 +314,19 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 		 FROM search_queries
 		 WHERE user_id = $1 AND created_at > now() - make_interval(days => $2)
 		 GROUP BY query ORDER BY 2 DESC LIMIT 10`, userID, days)
-	if err == nil {
-		defer rowsTop.Close()
-		for rowsTop.Next() {
-			var qc SearchQueryCount
-			if err := rowsTop.Scan(&qc.Query, &qc.Count); err == nil {
-				sum.Searches.TopQueries = append(sum.Searches.TopQueries, qc)
-			}
+	if err != nil {
+		return sum, fmt.Errorf("usage search top: %w", err)
+	}
+	defer rowsTop.Close()
+	for rowsTop.Next() {
+		var qc SearchQueryCount
+		if err := rowsTop.Scan(&qc.Query, &qc.Count); err != nil {
+			return sum, fmt.Errorf("scan usage search top: %w", err)
 		}
+		sum.Searches.TopQueries = append(sum.Searches.TopQueries, qc)
+	}
+	if err := rowsTop.Err(); err != nil {
+		return sum, fmt.Errorf("usage search top: %w", err)
 	}
 
 	// Tool and Code Sandbox breakdown and overview
@@ -313,7 +340,9 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 		 FROM tool_audit_logs
 		 WHERE user_id = $1 AND (action = 'execute' OR action = '')
 		   AND created_at > now() - make_interval(days => $2)`, userID, days)
-	_ = rowToolAgg.Scan(&sum.Tools.TotalExecutions, &sum.Tools.SandboxExecutions, &sum.Tools.SuccessCount, &sum.Tools.FailedCount, &sum.Tools.AvgDurationMs)
+	if err := rowToolAgg.Scan(&sum.Tools.TotalExecutions, &sum.Tools.SandboxExecutions, &sum.Tools.SuccessCount, &sum.Tools.FailedCount, &sum.Tools.AvgDurationMs); err != nil {
+		return sum, fmt.Errorf("usage tool overview: %w", err)
+	}
 
 	rowsTools, err := u.pool.Query(ctx,
 		`SELECT tool_name, COUNT(*)::int
@@ -321,14 +350,19 @@ func (u *Usage) Summary(ctx context.Context, userID string, days int) (Summary, 
 		 WHERE user_id = $1 AND (action = 'execute' OR action = '')
 		   AND created_at > now() - make_interval(days => $2)
 		 GROUP BY tool_name ORDER BY 2 DESC LIMIT 10`, userID, days)
-	if err == nil {
-		defer rowsTools.Close()
-		for rowsTools.Next() {
-			var tc ToolCount
-			if err := rowsTools.Scan(&tc.ToolName, &tc.Count); err == nil {
-				sum.Tools.ByTool = append(sum.Tools.ByTool, tc)
-			}
+	if err != nil {
+		return sum, fmt.Errorf("usage tools: %w", err)
+	}
+	defer rowsTools.Close()
+	for rowsTools.Next() {
+		var tc ToolCount
+		if err := rowsTools.Scan(&tc.ToolName, &tc.Count); err != nil {
+			return sum, fmt.Errorf("scan usage tools: %w", err)
 		}
+		sum.Tools.ByTool = append(sum.Tools.ByTool, tc)
+	}
+	if err := rowsTools.Err(); err != nil {
+		return sum, fmt.Errorf("usage tools: %w", err)
 	}
 
 	return sum, nil

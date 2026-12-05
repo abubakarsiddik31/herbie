@@ -27,6 +27,10 @@ type BotRoutineStore interface {
 	Update(ctx context.Context, userID, id string, p storage.BotRoutinePatch) (storage.BotRoutine, error)
 	Delete(ctx context.Context, userID, id string) error
 	SetLastRun(ctx context.Context, id string, at time.Time) error
+	// ClaimDue takes one occurrence with a compare-and-swap on last_run_at:
+	// only the caller that advances it from the value the scheduler judged
+	// due enqueues, so several instances never double-fire.
+	ClaimDue(ctx context.Context, id string, prev *time.Time, now time.Time) (bool, error)
 }
 
 var _ BotRoutineStore = (*storage.BotRoutines)(nil)
@@ -214,16 +218,28 @@ func (s *Server) newBotConversation(ctx context.Context, userID string, bot stor
 	})
 }
 
-// fireRoutine queues one due routine occurrence and stamps last_run either
-// way: a skipped tick (busy conversation or unresolved approvals) consumes
-// the occurrence rather than retrying it every tick. Only a failure before
-// the busy-check leaves last_run alone, so the next tick retries.
+// fireRoutine runs one due routine occurrence. The occurrence is claimed
+// first (a CAS on last_run_at from the value the scheduler judged due), so
+// with several instances only the winner enqueues; a loser moves on
+// silently. Claiming before any side effect also means a claimed occurrence
+// is always consumed — a skipped tick (suspension, busy conversation or
+// unresolved approvals) burns the occurrence rather than retrying it every
+// tick, as before. Only a failed claim leaves last_run alone, so the next
+// tick retries.
 func (s *Server) fireRoutine(ctx context.Context, routine storage.BotRoutine) {
+	now := time.Now()
+	claimed, err := s.deps.BotRoutines.ClaimDue(ctx, routine.ID, routine.LastRunAt, now)
+	if err != nil {
+		s.deps.Log.Error("routine claim", "err", err, "routine_id", routine.ID)
+		return
+	}
+	if !claimed {
+		return // another instance fired this occurrence
+	}
 	// A suspended owner's routines do not run; the occurrence is consumed so
 	// it is not retried every tick. Exhausted budgets still enqueue: the
 	// runner refuses them and the run history records why.
 	if _, suspended := s.suspended(ctx, routine.UserID); suspended {
-		_ = s.deps.BotRoutines.SetLastRun(ctx, routine.ID, time.Now())
 		return
 	}
 	conv, err := s.routineConversation(ctx, routine)
@@ -241,7 +257,6 @@ func (s *Server) fireRoutine(ctx context.Context, routine storage.BotRoutine) {
 			return
 		}
 		if len(pending) > 0 {
-			_ = s.deps.BotRoutines.SetLastRun(ctx, routine.ID, time.Now())
 			return
 		}
 	}
@@ -260,7 +275,6 @@ func (s *Server) fireRoutine(ctx context.Context, routine storage.BotRoutine) {
 		}
 		s.WakeBotRunner()
 	}
-	_ = s.deps.BotRoutines.SetLastRun(ctx, routine.ID, time.Now())
 }
 
 // validateRoutineName applies the shared name rule (1..64 runes after trim).

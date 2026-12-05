@@ -76,3 +76,20 @@ func TestMemoriesLifecycleIntegration(t *testing.T) {
 		t.Fatalf("after project delete: %+v", list)
 	}
 }
+
+// M12: a project-scope memory without a project id breaks the table's CHECK
+// constraint; the store maps it to ErrInvalid so callers answer 4xx, not 500.
+func TestMemoriesScopeWithoutProjectIsInvalid(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	u1 := testUser(t, ctx, "mem-scope@test.dev")
+	mems := NewMemories(pool)
+
+	project := MemoryScopeProject
+	if _, _, err := mems.Create(ctx, u1, NewMemory{Content: "scoped", Scope: project}); err != ErrInvalid {
+		t.Fatalf("create project scope without project: %v, want ErrInvalid", err)
+	}
+	if _, err := mems.Update(ctx, u1, "00000000-0000-0000-0000-000000000000", MemoryPatch{Scope: &project}); err != ErrInvalid {
+		t.Fatalf("update into project scope without project: %v, want ErrInvalid", err)
+	}
+}

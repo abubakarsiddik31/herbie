@@ -135,3 +135,52 @@ func TestRunSpecInjectsMemories(t *testing.T) {
 		t.Fatalf("expected conv prompt in system prompt: %s", spec.SystemPrompt)
 	}
 }
+
+// M12: a project-scope memory without a projectId must read as a caller
+// error (400), never as a CHECK-constraint 500 — at the handler and at the
+// store boundary alike.
+func TestMemoryScopeWithoutProjectIs400(t *testing.T) {
+	msgs := newFakeMsgs()
+	convs := newFakeConvos(msgs)
+	h, token := newHandlerServer(t, newTestAgent(t, scriptedPongModel()), convs, msgs, newFakeUsage())
+
+	// Create with scope=project and no projectId.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, reqJSONAuthed(http.MethodPost, "/api/memories", token,
+		map[string]any{"content": "scoped fact", "scope": "project"}))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("create without projectId: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Update an existing memory into project scope with no projectId.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqJSONAuthed(http.MethodPost, "/api/memories", token,
+		map[string]string{"content": "plain fact"}))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("seed create: %d %s", rec.Code, rec.Body.String())
+	}
+	var created storage.Memory
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqJSONAuthed(http.MethodPatch, "/api/memories/"+created.ID, token,
+		map[string]any{"scope": "project"}))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("update without projectId: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// The store guard mirrors the handler: a direct store caller gets
+	// ErrInvalid, not a CHECK-violation fault.
+	mems := newFakeMemories()
+	if _, _, err := mems.Create(context.Background(), "u-1", storage.NewMemory{
+		Content: "scoped fact", Scope: storage.MemoryScopeProject,
+	}); err != storage.ErrInvalid {
+		t.Fatalf("store create without projectId: err=%v, want ErrInvalid", err)
+	}
+	if _, err := mems.Update(context.Background(), "u-1", "mem-1", storage.MemoryPatch{
+		Scope: ptrTo(storage.MemoryScopeProject),
+	}); err != storage.ErrInvalid {
+		t.Fatalf("store update without projectId: err=%v, want ErrInvalid", err)
+	}
+}
+
+func ptrTo[T any](v T) *T { return &v }

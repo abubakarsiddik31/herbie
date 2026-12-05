@@ -160,6 +160,29 @@ func (f *fakeBotRoutines) SetLastRun(_ context.Context, id string, at time.Time)
 	return storage.ErrNotFound
 }
 
+// ClaimDue mirrors the SQL CAS: the occurrence is taken only when the stored
+// last_run_at is still the value the caller judged due.
+func (f *fakeBotRoutines) ClaimDue(_ context.Context, id string, prev *time.Time, now time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.rows {
+		if r.ID != id {
+			continue
+		}
+		if (prev == nil) != (r.LastRunAt == nil) {
+			return false, nil
+		}
+		if prev != nil && !prev.Equal(*r.LastRunAt) {
+			return false, nil
+		}
+		t := now
+		r.LastRunAt = &t
+		f.stamps = append(f.stamps, now)
+		return true, nil
+	}
+	return false, storage.ErrNotFound
+}
+
 // stampedSince reports whether any SetLastRun landed at or after t (the
 // scheduler's own stamps — setup stamps made before t do not count).
 func (f *fakeBotRoutines) stampedSince(t time.Time) bool {
@@ -579,5 +602,56 @@ func TestUpdateRoutineValidation(t *testing.T) {
 	}
 	if rows, _ := routines.ListByBot(context.Background(), "u-1", bot.ID); len(rows) != 0 {
 		t.Fatalf("routine not deleted: %+v", rows)
+	}
+}
+
+// M1: two instances that read the same due routine and both call fireRoutine
+// (the pre-claim race) must not double-enqueue: the CAS on last_run_at lets
+// exactly one claim the occurrence.
+func TestFireRoutineClaimsOccurrenceOnce(t *testing.T) {
+	msgs := newFakeMsgs()
+	convs := newFakeConvos(msgs)
+	runs := newFakeBotRuns()
+	routines := newFakeBotRoutines()
+	bots := newFakeBots()
+	s := newRoutineTestServer(&fakeBotAgent{}, runs, convs, msgs, routines, bots)
+
+	ctx := context.Background()
+	bot, err := bots.Create(ctx, storage.Bot{UserID: "u-1", Name: "Scout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := convs.Create(ctx, "u-1", "Scout chat", storage.ConversationPatch{BotID: &bot.ID}); err != nil {
+		t.Fatal(err)
+	}
+	routine, err := routines.Create(ctx, storage.BotRoutine{
+		BotID: bot.ID, UserID: "u-1", Name: "hourly digests",
+		Schedule: "0 * * * *", Timezone: "UTC", Prompt: "check the inbox",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed the last fire two hours ago, then snapshot the due state both
+	// instances would list.
+	if err := routines.SetLastRun(ctx, routine.ID, time.Now().Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := routines.GetByID(ctx, routine.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.fireRoutine(ctx, stale)
+	s.fireRoutine(ctx, stale)
+
+	if got := routineRuns(t, runs, bot.ID, "routine"); len(got) != 1 {
+		t.Fatalf("routine runs = %d, want exactly 1 (no double-enqueue): %+v", len(got), got)
+	}
+	after, err := routines.GetByID(ctx, routine.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastRunAt == nil || !after.LastRunAt.After(*stale.LastRunAt) {
+		t.Fatalf("last_run_at not advanced by the winning claim: %+v", after.LastRunAt)
 	}
 }

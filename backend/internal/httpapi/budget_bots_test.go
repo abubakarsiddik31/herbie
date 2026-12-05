@@ -237,7 +237,13 @@ func TestSchedulerSkipsSuspendedOwnerButStillEnqueuesOverBudget(t *testing.T) {
 
 	budgets.set("u-1", storage.UserBudget{})
 	s.invalidateBudget("u-1")
-	s.fireRoutine(ctx, routine)
+	// The next tick lists the routine fresh (the suspended tick claimed its
+	// occurrence): the active owner's occurrence enqueues.
+	fresh, err := routines.GetByID(ctx, routine.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.fireRoutine(ctx, fresh)
 	if got := routineRuns(t, runs, bot.ID, "routine"); len(got) != 1 {
 		t.Fatalf("active owner's routine enqueued %d runs, want 1", len(got))
 	}

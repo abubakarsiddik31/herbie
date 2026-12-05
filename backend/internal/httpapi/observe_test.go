@@ -197,6 +197,26 @@ func TestPanicAfterResponseStartedKeepsStatus(t *testing.T) {
 	}
 }
 
+// L-06: a mid-stream panic cannot change the already-sent status, but the
+// metrics and logs must record the failure (500), not the stale 200/2xx.
+func TestPanicAfterResponseStartedRecords500(t *testing.T) {
+	s, h, buf, _ := newObservedServer(t, nil)
+	s.mux.HandleFunc("GET /half-fail", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial"))
+		panic("mid-stream")
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/half-fail", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("wire status = %d, want the already-sent 200", rec.Code)
+	}
+	rl := buf.find("request")
+	if rl == nil || rl["status"] != float64(500) || rl["err_code"] != "internal" || rl["level"] != "ERROR" {
+		t.Fatalf("mid-stream panic request log = %v, want status 500", rl)
+	}
+}
+
 func TestServerErrorLoggedAtErrorWithCode(t *testing.T) {
 	s, h, buf, _ := newObservedServer(t, nil)
 	s.mux.HandleFunc("GET /fail", func(w http.ResponseWriter, _ *http.Request) {

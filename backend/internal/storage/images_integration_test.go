@@ -65,6 +65,24 @@ func TestGeneratedImagesPersistence(t *testing.T) {
 		t.Fatalf("conversation keys: %v %v", keys, err)
 	}
 
+	// The project filter (and ObjectKeys by project) compares typed uuid
+	// parameters, not a column-side ::text cast (M7).
+	proj, err := NewProjects(pool).Create(ctx, Project{UserID: userID, Name: "Art board"})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE generated_images SET project_id=$2 WHERE id=$1`, third.ID, proj.ID); err != nil {
+		t.Fatalf("scope image: %v", err)
+	}
+	inProj, err := store.List(ctx, userID, ImageFilter{ProjectID: proj.ID})
+	if err != nil || len(inProj) != 1 || inProj[0].ID != third.ID {
+		t.Fatalf("project filter: %+v %v", inProj, err)
+	}
+	projKeys, err := store.ObjectKeys(ctx, userID, "", proj.ID)
+	if err != nil || len(projKeys) != 1 {
+		t.Fatalf("project keys: %v %v", projKeys, err)
+	}
+
 	if _, err := store.Delete(ctx, first.ID, other); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cross-user delete: %v", err)
 	}

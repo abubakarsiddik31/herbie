@@ -95,16 +95,20 @@ func (m *Memories) List(ctx context.Context, userID string) ([]Memory, error) {
 
 // ListActive returns the active memories visible to a run: global ones plus
 // those scoped to projectID ("" = no project), pinned first then newest first.
+// The project filter compares a typed parameter against the uuid column so
+// idx_user_memories_project stays usable (M7).
 func (m *Memories) ListActive(ctx context.Context, userID, projectID string) ([]Memory, error) {
 	return m.query(ctx, `SELECT `+memoryCols+` FROM user_memories
 		WHERE user_id = $1 AND status = 'active'
-		  AND (project_id IS NULL OR project_id::text = $2)
-		ORDER BY pinned DESC, created_at DESC`, userID, projectID)
+		  AND (project_id IS NULL OR project_id = $2::uuid)
+		ORDER BY pinned DESC, created_at DESC`, userID, uuidParam(projectID))
 }
 
 // Create stores a memory, merging into an existing one with the same
 // normalized content in the same scope: the existing row is returned
 // (created=false), promoted to active/pinned when the new request asks for it.
+// A project-scope memory without a project id breaks the table's CHECK
+// invariant and returns ErrInvalid so callers answer 4xx, not 500 (M12).
 func (m *Memories) Create(ctx context.Context, userID string, in NewMemory) (Memory, bool, error) {
 	if in.Scope == "" {
 		in.Scope = MemoryScopeGlobal
@@ -118,6 +122,9 @@ func (m *Memories) Create(ctx context.Context, userID string, in NewMemory) (Mem
 	if in.Scope == MemoryScopeGlobal {
 		in.ProjectID = nil
 	}
+	if in.Scope == MemoryScopeProject && (in.ProjectID == nil || *in.ProjectID == "") {
+		return Memory{}, false, ErrInvalid
+	}
 	key := MemoryKey(in.Content)
 	mem, err := scanMemory(m.pool.QueryRow(ctx,
 		`INSERT INTO user_memories (user_id, content, pinned, scope, project_id, status, source, content_key)
@@ -127,6 +134,9 @@ func (m *Memories) Create(ctx context.Context, userID string, in NewMemory) (Mem
 		userID, in.Content, in.Pinned, in.Scope, in.ProjectID, in.Status, in.Source, key))
 	if err == nil {
 		return mem, true, nil
+	}
+	if isCheckViolation(err) {
+		return Memory{}, false, ErrInvalid
 	}
 	if err != pgxErrNoRows {
 		return Memory{}, false, fmt.Errorf("create memory: %w", err)
@@ -148,8 +158,12 @@ func (m *Memories) Create(ctx context.Context, userID string, in NewMemory) (Mem
 }
 
 // Update applies a patch to a memory owned by the user. Editing into a
-// duplicate of another memory returns ErrDuplicate.
+// duplicate of another memory returns ErrDuplicate; a project scope without
+// a project id returns ErrInvalid so callers answer 4xx, not 500 (M12).
 func (m *Memories) Update(ctx context.Context, userID, memoryID string, p MemoryPatch) (Memory, error) {
+	if p.Scope != nil && *p.Scope == MemoryScopeProject && (p.ProjectID == nil || *p.ProjectID == "") {
+		return Memory{}, ErrInvalid
+	}
 	var key *string
 	if p.Content != nil {
 		k := MemoryKey(*p.Content)
@@ -174,6 +188,8 @@ func (m *Memories) Update(ctx context.Context, userID, memoryID string, p Memory
 		return Memory{}, ErrNotFound
 	case isDuplicate(err):
 		return Memory{}, ErrDuplicate
+	case isCheckViolation(err):
+		return Memory{}, ErrInvalid
 	}
 	return Memory{}, fmt.Errorf("update memory: %w", err)
 }
