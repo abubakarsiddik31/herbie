@@ -12,6 +12,12 @@ export interface Conversation {
 }
 export interface SavedPrompt { id: string; title: string; body: string; createdAt: string; updatedAt: string }
 export interface SavedPromptsResponse { prompts: SavedPrompt[] }
+/** A saved piece of know-how: when to use it (description) and markdown steps. */
+export interface Skill {
+  id: string; name: string; description: string; steps: string;
+  source: "user" | "bot"; enabled: boolean; createdAt: string; updatedAt: string;
+}
+export interface SkillsResponse { skills: Skill[]; limit: number }
 export interface ModelInfo {
   id: string;
   label: string;

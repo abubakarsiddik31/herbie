@@ -74,6 +74,7 @@ import { ParsedFileViewerDialog } from "@/features/documents/ParsedFileViewerDia
 import { SourcePreviewDialog } from "@/features/documents/SourcePreviewDialog";
 import { useChatApps, extractAppConnectProviders, type ChatApp } from "@/features/chat/useChatApps";
 import { MentionMenu, MentionAppIcon } from "@/features/chat/MentionMenu";
+import { useSkillSlash } from "@/features/skills/useSkillSlash";
 import { AppConnectCard } from "@/features/chat/AppConnectCard";
 import {
   Dialog,
@@ -325,6 +326,9 @@ export function ChatPage() {
     return undefined;
   }, [input, getAppByMention]);
 
+  // "/" skill picker: choosing a skill inserts "/skill-name " for this message.
+  const skillSlash = useSkillSlash({ value: input, setValue: setInput, textareaRef });
+
   const handleSelectApp = (app: ChatApp) => {
     if (!textareaRef.current) return;
     const textarea = textareaRef.current;
@@ -378,9 +382,11 @@ export function ChatPage() {
     } else {
       setMentionQuery(null);
     }
+    skillSlash.onChange(val, cursor);
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (skillSlash.onKeyDown(e)) return;
     if (mentionQuery !== null && filteredApps.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -1774,6 +1780,7 @@ export function ChatPage() {
                 onClose={() => setMentionQuery(null)}
               />
             )}
+            {skillSlash.menu}
             <div className="p-2.5 pb-1">
               <textarea
                 ref={textareaRef}
@@ -1787,7 +1794,7 @@ export function ChatPage() {
                   void pickFiles(pasted);
                 }}
                 rows={1}
-                placeholder={pending.length > 0 ? "Waiting for approval…" : "Message Herbie… (type @ for apps & tools)"}
+                placeholder={pending.length > 0 ? "Waiting for approval…" : "Message Herbie… (type @ for apps & tools, / for skills)"}
                 disabled={running || pending.length > 0}
                 className="max-h-48 min-h-9 w-full resize-none bg-transparent px-2 py-1 text-sm outline-none placeholder:text-muted-foreground/60 field-sizing-content disabled:cursor-not-allowed"
               />

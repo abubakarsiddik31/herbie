@@ -3035,3 +3035,79 @@ table "connector_threads" {
     columns = [column.team_id, column.channel_id, column.thread_ts]
   }
 }
+
+table "skills" {
+  schema = schema.public
+  column "id" {
+    type    = uuid
+    null    = false
+    default = sql("gen_random_uuid()")
+  }
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "name" {
+    type = text
+    null = false
+  }
+  column "description" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "steps" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "source" {
+    type    = text
+    null    = false
+    default = "user"
+  }
+  column "enabled" {
+    type    = boolean
+    null    = false
+    default = true
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  column "updated_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  foreign_key "skills_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  check "skills_source_chk" {
+    expr = "source IN ('user', 'bot')"
+  }
+  index "idx_skills_user_name" {
+    unique = true
+    on {
+      column = column.user_id
+    }
+    on {
+      expr = "lower(name)"
+    }
+  }
+  index "idx_skills_user_updated" {
+    on {
+      column = column.user_id
+    }
+    on {
+      column = column.updated_at
+      desc   = true
+    }
+  }
+}

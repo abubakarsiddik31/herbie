@@ -630,3 +630,44 @@ describe("ChatPage deep research", () => {
     expect(screen.queryByText(/Deep research in progress/)).not.toBeInTheDocument();
   });
 });
+
+describe("ChatPage skills picker", () => {
+  it("opens on / and sends the inserted /skill reference", async () => {
+    let sent = "";
+    server.use(
+      http.get("*/api/conversations/c1", () =>
+        HttpResponse.json(detail({ activeLeafId: "a1" }, [
+          message({ id: "u1", role: "user", content: "hello" }),
+          message({ id: "a1", role: "assistant", content: "answer" }),
+        ])),
+      ),
+      http.get("*/api/skills", () =>
+        HttpResponse.json({
+          limit: 50,
+          skills: [
+            { id: "s1", name: "expense-report", description: "File the weekly expenses", steps: "1. go", source: "user", enabled: true, createdAt, updatedAt: createdAt },
+            { id: "s2", name: "retired", description: "Old", steps: "x", source: "user", enabled: false, createdAt, updatedAt: createdAt },
+          ],
+        }),
+      ),
+      http.post("*/api/conversations/c1/messages", async ({ request }) => {
+        sent = ((await request.json()) as { content: string }).content;
+        return new HttpResponse(
+          sseBody(['event: done\ndata: {"messageId":"a2","inputTokens":1,"outputTokens":1,"requests":1,"costUsd":0}\n\n']),
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    renderChat();
+    const box = (await screen.findByPlaceholderText(/Message Herbie/)) as HTMLTextAreaElement;
+    await userEvent.type(box, "/exp");
+    const option = await screen.findByRole("option", { name: /expense-report/ });
+    expect(screen.queryByRole("option", { name: /retired/ })).not.toBeInTheDocument();
+    await userEvent.click(option);
+    expect(box.value).toBe("/expense-report ");
+
+    await userEvent.type(box, "for March");
+    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(sent).toBe("/expense-report for March"));
+  });
+});
