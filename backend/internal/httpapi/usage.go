@@ -13,6 +13,10 @@ func microsToUSD(m int64) float64 { return math.Round(float64(m)/10) / 1e5 }
 
 func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFrom(r.Context())
+	s.writeUsageSummary(w, r, userID)
+}
+
+func (s *Server) writeUsageSummary(w http.ResponseWriter, r *http.Request, userID string) {
 	days := 30
 	if d, err := strconv.Atoi(r.URL.Query().Get("days")); err == nil && d > 0 && d <= 365 {
 		days = d

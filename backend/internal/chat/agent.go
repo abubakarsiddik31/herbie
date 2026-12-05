@@ -77,6 +77,13 @@ type Agent struct {
 	tracer golemtel.Tracer
 }
 
+// SetProviderKeys hot-swaps the server provider credentials (admin edits).
+func (a *Agent) SetProviderKeys(keys ProviderKeys) {
+	if a != nil && a.registry != nil {
+		a.registry.SetKeys(keys)
+	}
+}
+
 // TokenCap is the per-run total-token hard stop (0 = none configured).
 func (a *Agent) TokenCap() int { return a.limit.TotalTokens }
 

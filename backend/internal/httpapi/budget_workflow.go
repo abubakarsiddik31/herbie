@@ -23,7 +23,7 @@ func (s *Server) meteredResolver(userID string, reserve bool) func(string) (mode
 		resolve := s.workflowModels
 		if resolve == nil {
 			resolve = func(name string) (model.StreamingModel, error) {
-				return chat.NewModelRegistry(s.deps.ModelKeys).Resolve(chat.RunSpec{Model: name})
+				return chat.NewModelRegistry(s.modelKeys()).Resolve(chat.RunSpec{Model: name})
 			}
 		}
 		inner, err := resolve(modelName)

@@ -79,6 +79,14 @@ func (s *Server) budgetsEnabled() bool { return s.deps.Budgets != nil }
 
 func (s *Server) defaultLimits() budget.Limits {
 	b := s.deps.Cfg.Budget
+	return s.cp.defaultsOver(budget.Limits{
+		DailyTokens: b.DailyTokens, MonthlyTokens: b.MonthlyTokens,
+		DailyMicroUSD: b.DailyMicroUSD, MonthlyMicroUSD: b.MonthlyMicroUSD,
+	})
+}
+
+func (s *Server) envDefaultLimits() budget.Limits {
+	b := s.deps.Cfg.Budget
 	return budget.Limits{
 		DailyTokens: b.DailyTokens, MonthlyTokens: b.MonthlyTokens,
 		DailyMicroUSD: b.DailyMicroUSD, MonthlyMicroUSD: b.MonthlyMicroUSD,
