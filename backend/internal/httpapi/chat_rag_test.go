@@ -566,7 +566,7 @@ func TestReadDocDepsScopingAndPaging(t *testing.T) {
 	srv := &Server{deps: ServerDeps{Docs: docs, Vectors: vecs}}
 
 	var sources []rag.Scored
-	fn := srv.readDocDeps("u-1", "", &sources)
+	fn := srv.readDocDeps("u-1", "", "", &sources)
 	if fn == nil {
 		t.Fatal("readDocDeps should not be nil")
 	}
@@ -714,7 +714,7 @@ func TestReadDocDepsRejectsOtherProject(t *testing.T) {
 	}}
 	srv := &Server{deps: ServerDeps{Docs: docs, Vectors: vecs}}
 	var sources []rag.Scored
-	fn := srv.readDocDeps("u-1", p1, &sources)
+	fn := srv.readDocDeps("u-1", p1, "", &sources)
 
 	for _, id := range []string{"d2", "d3"} {
 		if _, err := fn(context.Background(), id, 0, 1); err == nil {

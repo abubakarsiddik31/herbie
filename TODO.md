@@ -55,7 +55,7 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 
 - [ ] Memory 2.0: edit/pin/delete, scopes (global/project/bot), automatic capture with review, dedupe/merge, import/export. Turn the `remember` tool into a memory lifecycle.
 - [ ] Conversation UX: branch/fork from a message, regenerate with another model, prompt library, pin/archive, in-conversation search, semantic conversation search, mobile polish.
-- [ ] Attachments 2.0: persist chat attachments as documents, auto-ingest into the conversation/project corpus, OCR/vision, audio/video transcription, paste/drag-drop, larger limits under quotas.
+- [~] Attachments 2.0 (persist, auto-ingest, paste/drag-drop, quotas, image OCR done; audio/video transcription pending): persist chat attachments as documents, auto-ingest into the conversation/project corpus, OCR/vision, audio/video transcription, paste/drag-drop, larger limits under quotas.
 - [ ] Voice 2.0: server-side STT fallback for Firefox/Safari, TTS read-aloud, hands-free voice mode with interruption, per-message play.
 - [ ] MCP 2.0: resources/prompts, elicitation, progress, auth-challenge re-auth, tool annotations in approval cards, catalog CRUD/discovery (golem v1.1 APIs).
 - [ ] Bots 2.0: in-app/email/webhook notifications, run inbox, retries/backoff, failure alerts, per-bot budgets, template gallery, clearer timezone UX.

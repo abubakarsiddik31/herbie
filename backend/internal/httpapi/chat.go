@@ -531,8 +531,8 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 		UserID:         userID,
 		ConversationID: convID,
 		Search:         s.searchDeps(userID, convID, projectID, sources, sourcesMu),
-		ListDocs:       s.listDocsDeps(userID, projectID),
-		ReadDoc:        s.readDocDeps(userID, projectID, sources, sourcesMu),
+		ListDocs:       s.listDocsDeps(userID, projectID, convID),
+		ReadDoc:        s.readDocDeps(userID, projectID, convID, sources, sourcesMu),
 		RecordSearch:   s.recordSearchFunc(userID, convID),
 		AddWebSources:  s.webSourcesDeps(sources, sourcesMu),
 	}
@@ -1076,7 +1076,11 @@ func (s *Server) calendarClient(ctx context.Context, userID string) chat.Calenda
 	}
 }
 
-func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
+func (s *Server) listDocsDeps(userID, projectID string, convID ...string) chat.ListDocsFunc {
+	cid := ""
+	if len(convID) > 0 {
+		cid = convID[0]
+	}
 	if s.deps.Docs == nil {
 		return nil
 	}
@@ -1094,6 +1098,14 @@ func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
 		if err != nil {
 			return nil, err
 		}
+		if cid != "" {
+			// The conversation's own attachments are part of what it can see.
+			att, err := s.deps.Docs.ListByConversation(ctx, cid, userID)
+			if err != nil {
+				return nil, err
+			}
+			docs = append(docs, att...)
+		}
 		out := make([]chat.DocumentInfo, len(docs))
 		for i, d := range docs {
 			out[i] = chat.DocumentInfo{
@@ -1109,7 +1121,7 @@ func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
 	}
 }
 
-func (s *Server) readDocDeps(userID, projectID string, sources *[]rag.Scored, mu ...*sync.Mutex) chat.ReadDocFunc {
+func (s *Server) readDocDeps(userID, projectID, convID string, sources *[]rag.Scored, mu ...*sync.Mutex) chat.ReadDocFunc {
 	if s.deps.Vectors == nil || s.deps.Docs == nil {
 		return nil
 	}
@@ -1122,7 +1134,11 @@ func (s *Server) readDocDeps(userID, projectID string, sources *[]rag.Scored, mu
 		if err != nil {
 			return chat.ReadDocResult{}, fmt.Errorf("document %q not found", documentID)
 		}
-		if projectID != "" && (doc.ProjectID == nil || *doc.ProjectID != projectID) {
+		if doc.ConversationID != nil && *doc.ConversationID != convID {
+			// Another conversation's attachment: indistinguishable from a missing row.
+			return chat.ReadDocResult{}, fmt.Errorf("document %q not found", documentID)
+		}
+		if projectID != "" && doc.ConversationID == nil && (doc.ProjectID == nil || *doc.ProjectID != projectID) {
 			// Same message as a missing row: a project chat must not learn
 			// that another project's document exists.
 			return chat.ReadDocResult{}, fmt.Errorf("document %q not found", documentID)
@@ -1237,6 +1253,15 @@ func (s *Server) searchDeps(userID, convID, projectID string, sources *[]rag.Sco
 			}
 			if err != nil {
 				return nil, 0, fmt.Errorf("list scoped documents: %w", err)
+			}
+			// The conversation's own attachments are searchable alongside
+			// its library or project corpus, and nowhere else.
+			if convID != "" {
+				cids, err := s.deps.Docs.ReadyIDsByConversation(ctx, convID, userID)
+				if err != nil {
+					return nil, 0, fmt.Errorf("list conversation attachments: %w", err)
+				}
+				ids = append(ids, cids...)
 			}
 			scope = make(map[string]struct{}, len(ids))
 			for _, id := range ids {

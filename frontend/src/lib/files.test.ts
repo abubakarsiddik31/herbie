@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   extractFilesAndPrompt,
   formatPromptWithFiles,
@@ -82,5 +82,37 @@ Can you give me a summary of this paper?`;
     const file = new File(["hello\0world\0!"], "test.txt", { type: "text/plain" });
     const processed = await processAttachedFile(file);
     expect(processed.content).toBe("helloworld!");
+  });
+
+  it("marks oversized files as persist-only instead of rejecting them", async () => {
+    const { processAttachedFile, MAX_ATTACHED_CHARS } = await import("./files");
+    const big = new File(["a".repeat(MAX_ATTACHED_CHARS + 1)], "big.txt", { type: "text/plain" });
+    const processed = await processAttachedFile(big);
+    expect(processed.persistOnly).toBe(true);
+    expect(processed.content).toBe("");
+    expect(processed.file).toBe(big);
+  });
+
+  it("refers to persist-only files by a note, not by content", () => {
+    const formatted = formatPromptWithFiles("Summarise", [
+      { id: "1", name: "huge.pdf", size: 30 << 20, type: "pdf", content: "", persistOnly: true },
+    ]);
+    expect(formatted).toContain('"huge.pdf"');
+    expect(formatted).toContain("search_documents");
+    expect(formatted).not.toContain("--- File:");
+  });
+
+  it("polls until attachments are ready", async () => {
+    const api = await import("./api");
+    const calls: string[] = [];
+    const spy = vi.spyOn(api, "apiFetch").mockImplementation(async (path: string) => {
+      calls.push(path);
+      return { attachments: [{ id: "d1", filename: "a.pdf", status: calls.length < 2 ? "processing" : "ready" }] } as never;
+    });
+    const { waitForAttachments } = await import("./files");
+    const left = await waitForAttachments("c1", ["d1"], { timeoutMs: 5_000, intervalMs: 1 });
+    expect(left).toEqual([]);
+    expect(calls.length).toBe(2);
+    spy.mockRestore();
   });
 });
