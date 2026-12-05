@@ -13,6 +13,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem/model"
 	"github.com/abubakarsiddik31/golem/tool"
 )
@@ -260,7 +261,9 @@ func (s *Server) compareModel(ctx context.Context, userID, convID, projectID str
 	var sources []rag.Scored
 	var sourcesMu sync.Mutex
 	deps := s.buildDeps(userID, convID, projectID, &sources, &sourcesMu, nil)
+	runStart := time.Now()
 	outcome, runErr := s.agentFor(ctx, userID).Run(ctx, deps, history, content, parts, discardSink{}, tools, spec)
+	s.observeRun(telemetry.AgentKindChat, runStart, outcome, runErr)
 	if runErr != nil {
 		s.recordPartialUsage(ctx, userID, convID, spec.Model, runErr)
 		if ctx.Err() != nil {

@@ -21,6 +21,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mcp"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/workflow"
 	"github.com/abubakarsiddik31/golem/model"
@@ -493,8 +494,10 @@ func (s *Server) runTurn(ctx context.Context, userID, convID, projectID string, 
 	}
 	var sources []rag.Scored
 	var sourcesMu sync.Mutex
+	runStart := time.Now()
 	outcome, err := s.agentFor(ctx, userID).Run(ctx, s.buildDeps(userID, convID, projectID, &sources, &sourcesMu, s.botFor(ctx, userID, botID)),
 		history, prompt, parts, sink, tools, spec)
+	s.observeRun(telemetry.AgentKindChat, runStart, outcome, err)
 	if err != nil {
 		s.persistFailure(ctx, userID, convID, spec, startParentID, nil, -1, err, sink)
 		return

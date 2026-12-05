@@ -22,13 +22,18 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/config"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/cost"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/health"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/httpapi"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mailer"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/weaviate"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 )
+
+// version is stamped into trace resources; override with -ldflags "-X main.version=...".
+var version = "dev"
 
 func main() {
 	sub, rest, handled, err := dispatch(os.Args[1:])
@@ -109,6 +114,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	tracing, err := telemetry.Setup(ctx, cfg.TracingEnabled, version, log)
+	if err != nil {
+		log.Warn("tracing disabled: setup failed", "err", err)
+		tracing, _ = telemetry.Setup(ctx, false, version, log)
+	}
+	if tracing.Enabled() {
+		log.Info("tracing enabled")
+	}
+	defer func() { _ = tracing.Shutdown(context.Background()) }()
+
 	modelKeys := chat.ProviderKeys{
 		Gemini: cfg.GeminiAPIKey, GeminiBaseURL: cfg.GeminiBaseURL,
 		OpenAI: cfg.OpenAIAPIKey, OpenAIBaseURL: cfg.OpenAIBaseURL,
@@ -124,6 +139,9 @@ func main() {
 	if err != nil {
 		log.Error("agent", "err", err)
 		os.Exit(1)
+	}
+	if t := tracing.Agent(); t != nil {
+		agent = agent.WithTracer(t)
 	}
 
 	// The RAG stack boots only when explicitly enabled: embedder, vector
@@ -243,6 +261,25 @@ func main() {
 	}
 
 	usageStore := storage.NewUsage(pool)
+
+	readyChecks := []health.Check{
+		{Name: "postgres", Hard: true, Ping: pool.Ping},
+		{Name: "weaviate", Hard: cfg.RAG.Enabled, Ping: vs.Ready},
+		{Name: "minio", Hard: cfg.RAG.Enabled},
+	}
+	if minioStore, ok := objects.(*storage.MinIOStore); ok {
+		readyChecks[2].Ping = minioStore.Ping
+	}
+
+	readyChecker := health.NewChecker(readyChecks, cfg.ReadyCheckTimeout, 2*time.Second)
+	var metrics *telemetry.Metrics
+	if cfg.MetricsEnabled {
+		metrics = telemetry.NewMetrics()
+		metrics.RegisterDependencies(readyChecker)
+		metrics.RegisterQueueDepth(storage.NewBotRuns(pool).CountQueued, 5*time.Second, 2*time.Second)
+		go refreshReadiness(ctx, readyChecker, 15*time.Second)
+	}
+
 	botSrv, handler := httpapi.NewServerWithRunner(httpapi.ServerDeps{
 		Cfg:              cfg,
 		Log:              log,
@@ -287,6 +324,9 @@ func main() {
 		Vectors:          vectors,
 		Objects:          objects,
 		Account:          storage.NewAccounts(pool),
+		Ready:            readyChecker,
+		Metrics:          metrics,
+		Tracing:          tracing,
 		SemanticEmbedder: semanticEmbedder,
 	})
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
@@ -315,6 +355,22 @@ func main() {
 		log.Error("shutdown", "err", err)
 	}
 	log.Info("stopped")
+}
+
+// refreshReadiness keeps the dependency gauge fresh when nothing else is
+// polling /readyz. It goes through the checker, so it shares the cache and
+// coalescing with real readiness requests.
+func refreshReadiness(ctx context.Context, checker *health.Checker, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		checker.Report(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // oauthProviders builds the configured social-login providers in display

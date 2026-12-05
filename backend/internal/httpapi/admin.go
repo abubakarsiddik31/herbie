@@ -2,10 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/abubakarsiddik31/golem-chatbot/internal/auth"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
@@ -116,24 +116,24 @@ func (s *Server) handleAdminUpdateUserRole(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if s.deps.Audits != nil {
-		_ = s.deps.Audits.RecordToolAudit(r.Context(), storage.ToolAuditLog{
-			UserID:       callerID,
-			CallerType:   "admin",
-			CallerID:     callerID,
-			ToolName:     "rbac",
-			Action:       "update_role",
-			InputSummary: "target=" + targetID + ", new_role=" + req.Role,
-			Status:       "success",
-			DurationMs:   0,
-			CreatedAt:    time.Now(),
-		})
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":   targetID,
 		"role": req.Role,
 	})
+}
+
+// roleUpdateSummary keeps the established "target=..., new_role=..." audit
+// text for role changes (the role is an enum, not free text).
+func roleUpdateSummary(r *http.Request, body []byte) string {
+	var req struct {
+		Role string `json:"role"`
+	}
+	_ = json.Unmarshal(body, &req)
+	role := "?"
+	if req.Role == "admin" || req.Role == "user" {
+		role = req.Role
+	}
+	return "target=" + safeToken(r.PathValue("id")) + ", new_role=" + role
 }
 
 func (s *Server) handleAdminListAudits(w http.ResponseWriter, r *http.Request) {

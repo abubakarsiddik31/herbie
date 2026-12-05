@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/abubakarsiddik31/golem"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 	"github.com/abubakarsiddik31/golem/model"
+	golemtel "github.com/abubakarsiddik31/golem/telemetry"
 	"github.com/abubakarsiddik31/golem/tool"
 )
 
@@ -69,6 +71,10 @@ type Agent struct {
 	registry *ModelRegistry
 	limit    golem.UsageLimit
 	env      ToolEnv
+	// tracer, when set, receives every run's events as spans alongside the
+	// UI sink. Spans root on the observer's own context, so they are not
+	// children of the HTTP request span.
+	tracer golemtel.Tracer
 }
 
 // TokenCap is the per-run total-token hard stop (0 = none configured).
@@ -279,7 +285,7 @@ func (a *Agent) Run(ctx context.Context, deps Deps, history []model.Message, pro
 		return Outcome{}, err
 	}
 	var requests int
-	runOpts := []golem.RunOption{golem.WithRunObserver(observe(sink, &requests))}
+	runOpts := []golem.RunOption{golem.WithRunObserver(a.observer(sink, &requests))}
 	if len(parts) > 0 {
 		runOpts = append(runOpts, golem.WithPromptParts(parts...))
 	}
@@ -306,7 +312,7 @@ func (a *Agent) RunDeferred(ctx context.Context, deps Deps, history []model.Mess
 	var requests int
 	res, err := agent.RunWithDeferredResults(ctx, golem.RunContext[Deps]{Deps: deps},
 		history, results, "",
-		golem.WithRunObserver(observe(sink, &requests)),
+		golem.WithRunObserver(a.observer(sink, &requests)),
 	)
 	if err != nil {
 		return Outcome{}, err
@@ -335,6 +341,30 @@ func onDelta(sink Sink) func(model.Delta) error {
 		}
 		return sink.Delta(d.Content)
 	}
+}
+
+// observer fans one run's events out to the UI sink and, when tracing is on,
+// the span observer. golem takes a single observer, so the fan-out lives here.
+func (a *Agent) observer(sink Sink, requests *int) func(golem.RunEvent) {
+	ui := observe(sink, requests)
+	if a.tracer == nil {
+		return ui
+	}
+	traced := telemetry.AgentObserver(a.tracer)
+	return func(e golem.RunEvent) {
+		ui(e)
+		traced(e)
+	}
+}
+
+// WithTracer returns a copy of the agent that also reports runs as spans.
+func (a *Agent) WithTracer(t golemtel.Tracer) *Agent {
+	if a == nil {
+		return a
+	}
+	cp := *a
+	cp.tracer = t
+	return &cp
 }
 
 func observe(sink Sink, requests *int) func(golem.RunEvent) {
@@ -373,5 +403,5 @@ func (a *Agent) WithRegistry(registry *ModelRegistry) *Agent {
 	if a == nil || registry == nil {
 		return a
 	}
-	return &Agent{registry: registry, limit: a.limit, env: a.env}
+	return &Agent{registry: registry, limit: a.limit, env: a.env, tracer: a.tracer}
 }

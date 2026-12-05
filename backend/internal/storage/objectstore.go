@@ -2,11 +2,15 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+
+	"github.com/abubakarsiddik31/golem-chatbot/internal/health"
 )
 
 // ObjectStore keeps original uploaded documents so re-ingestion never
@@ -45,6 +49,23 @@ func (s *MinIOStore) EnsureBucket(ctx context.Context) error {
 		if err := s.client.MakeBucket(ctx, s.bucket, minio.MakeBucketOptions{}); err != nil {
 			return fmt.Errorf("make bucket %s: %w", s.bucket, err)
 		}
+	}
+	return nil
+}
+
+// Ping verifies the documents bucket is reachable and present, without
+// creating it (readiness probes must not mutate).
+func (s *MinIOStore) Ping(ctx context.Context) error {
+	exists, err := s.client.BucketExists(ctx, s.bucket)
+	if err != nil {
+		var resp minio.ErrorResponse
+		if errors.As(err, &resp) {
+			return health.WithKind("s3_"+strings.ToLower(resp.Code), errors.New("object store rejected the probe"))
+		}
+		return err
+	}
+	if !exists {
+		return health.WithKind("bucket_missing", errors.New("documents bucket does not exist"))
 	}
 	return nil
 }

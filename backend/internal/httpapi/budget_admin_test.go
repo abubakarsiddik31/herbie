@@ -192,7 +192,7 @@ func TestAdminSuspendRules(t *testing.T) {
 	if !row.Suspended() || row.SuspendedReason != "abuse of the API" {
 		t.Fatalf("row = %+v", row)
 	}
-	if n := len(e.audits.audits); n != 1 || e.audits.audits[0].Action != "suspend" {
+	if n := len(e.audits.audits); n == 0 || e.audits.audits[n-1].Action != "suspend" || e.audits.audits[n-1].Status != "success" {
 		t.Fatalf("audit = %+v", e.audits.audits)
 	}
 

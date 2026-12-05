@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abubakarsiddik31/golem-chatbot/internal/health"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/google/uuid"
 )
@@ -38,6 +40,26 @@ func New(baseURL string, dims int, hc *http.Client) *Client {
 		}
 	}
 	return &Client{base: baseURL, dims: dims, http: hc}
+}
+
+// Ready probes Weaviate's readiness endpoint. The caller's context must carry
+// a deadline: the client-wide timeout is far too long for a health probe.
+// Errors carry only a status code or a transport error, never the URL.
+func (c *Client) Ready(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v1/.well-known/ready", nil)
+	if err != nil {
+		return health.WithKind("error", errors.New("bad weaviate url"))
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return health.WithKind("http_"+strconv.Itoa(resp.StatusCode), errors.New("weaviate not ready"))
+	}
+	return nil
 }
 
 // EnsureCollection creates DocumentChunk when missing and adds any

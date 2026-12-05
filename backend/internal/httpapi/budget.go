@@ -342,8 +342,18 @@ func suspendedAllowed(r *http.Request) bool {
 // requireActive is deny-by-default for suspended accounts: only the
 // requests suspendedAllowed names get through. The role in the JWT cannot
 // carry suspension, so this reads the (cached) budget row.
+type activeGate struct {
+	serve http.Handler
+	inner http.Handler
+}
+
+// Handler keeps the wrapped mux's pattern visible to requireAuth's route label.
+func (g activeGate) Handler(r *http.Request) (http.Handler, string) {
+	return g.serve, patternOf(g.inner, r)
+}
+
 func (s *Server) requireActive(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return activeGate{inner: next, serve: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !suspendedAllowed(r) {
 			userID, _ := userIDFrom(r.Context())
 			if row, sus := s.suspended(r.Context(), userID); sus {
@@ -352,7 +362,7 @@ func (s *Server) requireActive(next http.Handler) http.Handler {
 			}
 		}
 		next.ServeHTTP(w, r)
-	})
+	})}
 }
 
 // budgetCutoff reports whether err is a run that stopped at the token bound
@@ -364,3 +374,5 @@ func budgetCutoff(spec chat.RunSpec, err error) bool {
 	var limitErr *golem.UsageLimitError
 	return errors.As(err, &limitErr) && limitErr.Kind == "total token"
 }
+
+func (g activeGate) ServeHTTP(w http.ResponseWriter, r *http.Request) { g.serve.ServeHTTP(w, r) }

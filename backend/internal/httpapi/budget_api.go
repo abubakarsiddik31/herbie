@@ -5,7 +5,6 @@ import (
 	"math"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/abubakarsiddik31/golem-chatbot/internal/budget"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
@@ -172,15 +171,8 @@ func (s *Server) adminBudgetBlockFor(id string, blocks map[string]adminBudgetSta
 	return adminBudgetStatusDTO{Budget: s.adminBudgetFor(storage.UserBudget{UserID: id}, storage.WindowSpend{})}
 }
 
-func (s *Server) auditBudgetAction(r *http.Request, callerID, action, summary string) {
-	if s.deps.Audits == nil {
-		return
-	}
-	_ = s.deps.Audits.RecordToolAudit(r.Context(), storage.ToolAuditLog{
-		UserID: callerID, CallerType: "admin", CallerID: callerID,
-		ToolName: "budget", Action: action, InputSummary: summary,
-		Status: "success", CreatedAt: time.Now(),
-	})
+func targetSummary(r *http.Request, _ []byte) string {
+	return "target=" + safeToken(r.PathValue("id"))
 }
 
 func (s *Server) adminBudgetStoreReady(w http.ResponseWriter) bool {
@@ -216,7 +208,6 @@ func (s *Server) handleAdminSetBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateBudget(targetID)
-	s.auditBudgetAction(r, callerID, "update_budget", "target="+targetID)
 	row, err := s.deps.Budgets.Get(r.Context(), targetID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not load budget")
@@ -292,7 +283,6 @@ func (s *Server) handleAdminSuspend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateBudget(targetID)
-	s.auditBudgetAction(r, callerID, "suspend", "target="+targetID)
 	writeJSON(w, http.StatusOK, map[string]any{"id": targetID, "suspended": true, "suspendedReason": reason})
 }
 
@@ -307,7 +297,6 @@ func (s *Server) handleAdminUnsuspend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateBudget(targetID)
-	s.auditBudgetAction(r, callerID, "unsuspend", "target="+targetID)
 	writeJSON(w, http.StatusOK, map[string]any{"id": targetID, "suspended": false, "suspendedReason": ""})
 }
 
