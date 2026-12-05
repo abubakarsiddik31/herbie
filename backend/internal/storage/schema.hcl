@@ -2568,3 +2568,212 @@ table "generated_images" {
     where   = "project_id IS NOT NULL"
   }
 }
+
+table "connector_items" {
+  schema = schema.public
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "provider" {
+    type = text
+    null = false
+  }
+  column "external_id" {
+    type = text
+    null = false
+  }
+  column "document_id" {
+    type = uuid
+    null = true
+  }
+  column "version" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "title" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "synced_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.user_id, column.provider, column.external_id]
+  }
+  foreign_key "connector_items_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "connector_items_document_id_fkey" {
+    columns     = [column.document_id]
+    ref_columns = [table.documents.column.id]
+    on_delete   = SET_NULL
+  }
+  index "idx_connector_items_document" {
+    columns = [column.document_id]
+    where   = "document_id IS NOT NULL"
+  }
+}
+
+table "connector_digests" {
+  schema = schema.public
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "bot_id" {
+    type = uuid
+    null = false
+  }
+  column "routine_id" {
+    type = uuid
+    null = true
+  }
+  column "sources" {
+    type    = sql("text[]")
+    null    = false
+    default = sql("'{}'::text[]")
+  }
+  column "window_hours" {
+    type    = integer
+    null    = false
+    default = 24
+  }
+  column "slack_channel" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  column "updated_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.user_id]
+  }
+  foreign_key "connector_digests_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "connector_digests_bot_id_fkey" {
+    columns     = [column.bot_id]
+    ref_columns = [table.bots.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "connector_digests_routine_id_fkey" {
+    columns     = [column.routine_id]
+    ref_columns = [table.bot_routines.column.id]
+    on_delete   = SET_NULL
+  }
+  index "idx_connector_digests_bot" {
+    unique  = true
+    columns = [column.bot_id]
+  }
+}
+
+table "slack_links" {
+  schema = schema.public
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "team_id" {
+    type = text
+    null = false
+  }
+  column "slack_user_id" {
+    type = text
+    null = false
+  }
+  column "bot_user_id" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "bot_id" {
+    type = uuid
+    null = true
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.user_id]
+  }
+  foreign_key "slack_links_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "slack_links_bot_id_fkey" {
+    columns     = [column.bot_id]
+    ref_columns = [table.bots.column.id]
+    on_delete   = SET_NULL
+  }
+  index "idx_slack_links_identity" {
+    unique  = true
+    columns = [column.team_id, column.slack_user_id]
+  }
+}
+
+table "connector_threads" {
+  schema = schema.public
+  column "conversation_id" {
+    type = uuid
+    null = false
+  }
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "team_id" {
+    type = text
+    null = false
+  }
+  column "channel_id" {
+    type = text
+    null = false
+  }
+  column "thread_ts" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.conversation_id]
+  }
+  foreign_key "connector_threads_conversation_id_fkey" {
+    columns     = [column.conversation_id]
+    ref_columns = [table.conversations.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "connector_threads_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  index "idx_connector_threads_slack" {
+    unique  = true
+    columns = [column.team_id, column.channel_id, column.thread_ts]
+  }
+}
