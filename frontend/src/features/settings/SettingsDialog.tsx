@@ -21,7 +21,6 @@ import {
   ShieldCheck,
   Sun,
   Terminal,
-  Trash2,
   User,
   Wrench,
   X,
@@ -35,12 +34,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProfile, useUpdateProfile } from "@/features/profile/useProfile";
-import {
-  useMemories,
-  useCreateMemory,
-  useDeleteMemory,
-  useClearMemories,
-} from "@/features/memories/useMemories";
+import { MemoriesSection, MAX_MEMORY_CHARS } from "@/features/memories/MemoriesSection";
 import { useTools, useUpdateTool } from "@/features/tools/useTools";
 import { useDocuments } from "@/features/documents/useDocuments";
 import { useToolOAuthProviders, useWorkflows } from "@/features/workflows/useWorkflows";
@@ -52,7 +46,7 @@ import { useImportConversations } from "@/features/chat/useImport";
 import { OAuthPopupDialog } from "@/features/workflows/OAuthPopupDialog";
 
 export const MAX_INSTRUCTIONS_CHARS = 4000;
-export const MAX_MEMORY_CHARS = 1000;
+export { MAX_MEMORY_CHARS };
 
 export type SettingsTab = "general" | "personalization" | "tools" | "documents" | "account";
 
@@ -89,12 +83,6 @@ export function SettingsDialog({ open, onOpenChange, defaultTab = "general" }: P
   const updateProfile = useUpdateProfile();
   const [instructionsDraft, setInstructionsDraft] = useState<string | null>(null);
 
-  // Memories
-  const { data: memories, isLoading: memoriesLoading } = useMemories();
-  const createMemory = useCreateMemory();
-  const deleteMemory = useDeleteMemory();
-  const clearMemories = useClearMemories();
-  const [newMemory, setNewMemory] = useState("");
 
   // Tools, Apps, Workflows & MCP
   const { data: tools } = useTools();
@@ -134,24 +122,6 @@ export function SettingsDialog({ open, onOpenChange, defaultTab = "general" }: P
       onSuccess: () => toast.success("Custom instructions saved"),
       onError: (err) =>
         toast.error(err instanceof ApiError ? err.message : "Failed to save preferences"),
-    });
-  }
-
-  function handleAddMemory(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = newMemory.trim();
-    if (!trimmed) return;
-    if (trimmed.length > MAX_MEMORY_CHARS) {
-      toast.error(`Memory cannot exceed ${MAX_MEMORY_CHARS} characters`);
-      return;
-    }
-    createMemory.mutate(trimmed, {
-      onSuccess: () => {
-        setNewMemory("");
-        toast.success("Memory saved");
-      },
-      onError: (err) =>
-        toast.error(err instanceof ApiError ? err.message : "Failed to save memory"),
     });
   }
 
@@ -313,80 +283,7 @@ export function SettingsDialog({ open, onOpenChange, defaultTab = "general" }: P
                   )}
                 </div>
 
-                {/* Cross-chat Memories */}
-                <div className="border-t pt-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <Brain className="size-4 text-primary" />
-                        <h3 className="text-sm font-semibold text-foreground">Saved memories</h3>
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        Details Herbie has remembered across your conversations.
-                      </p>
-                    </div>
-                    {memories && memories.length > 0 && (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="text-destructive hover:text-destructive text-xs"
-                        disabled={clearMemories.isPending}
-                        onClick={() => {
-                          if (confirm("Clear all remembered memories?")) {
-                            clearMemories.mutate(undefined, {
-                              onSuccess: () => toast.success("Memories cleared"),
-                            });
-                          }
-                        }}
-                      >
-                        Clear all
-                      </Button>
-                    )}
-                  </div>
-
-                  <form onSubmit={handleAddMemory} className="mt-3 flex gap-2">
-                    <input
-                      aria-label="New memory"
-                      value={newMemory}
-                      onChange={(e) => setNewMemory(e.target.value)}
-                      placeholder="Add something for Herbie to remember…"
-                      className="flex-1 rounded-lg border border-input bg-transparent px-3 py-1.5 text-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40"
-                    />
-                    <Button
-                      type="submit"
-                      size="sm"
-                      disabled={!newMemory.trim() || createMemory.isPending}
-                    >
-                      <Plus className="size-3.5" /> Add
-                    </Button>
-                  </form>
-
-                  <div className="mt-3 max-h-44 space-y-1.5 overflow-y-auto">
-                    {memoriesLoading && <Skeleton className="h-10 w-full rounded-lg" />}
-                    {!memoriesLoading && (!memories || memories.length === 0) && (
-                      <p className="py-4 text-center text-xs text-muted-foreground">
-                        No memories yet. You can tell Herbie to remember things, or add them here.
-                      </p>
-                    )}
-                    {memories?.map((m) => (
-                      <div
-                        key={m.id}
-                        className="group flex items-center justify-between gap-2 rounded-lg border border-border/50 bg-card px-3 py-2 text-xs"
-                      >
-                        <span className="min-w-0 flex-1 truncate">{m.content}</span>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive"
-                          onClick={() => deleteMemory.mutate(m.id)}
-                          aria-label={`Delete memory: ${m.content}`}
-                        >
-                          <Trash2 className="size-3" />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                <MemoriesSection />
               </div>
             )}
 

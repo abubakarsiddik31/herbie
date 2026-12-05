@@ -53,6 +53,7 @@ type ServerDeps struct {
 	UserProviderKeys ProviderKeyStore
 	ModelCatalog     ModelCatalogStore
 	Titles           TitleGenerator
+	MemoryCapture    MemoryExtractor
 	Usage            UsageStore
 	// Budgets and Spend enforce per-user caps and suspension; nil Budgets
 	// leaves runs unrestricted (offline unit servers).
@@ -69,7 +70,11 @@ type ServerDeps struct {
 	BotRoutines BotRoutineStore
 	Agent       *chat.Agent
 	Rates       cost.Table
-	ModelKeys   chat.ProviderKeys
+	// ModelKeys are the environment provider keys, the bootstrap fallback
+	// beneath admin-managed ProviderSettings.
+	ModelKeys        chat.ProviderKeys
+	ProviderSettings ProviderSettingsStore
+	AppSettings      AppSettingsStore
 	// RagSearch retrieves document chunks and returns the query
 	// embedding's exact usage for metering. Nil = RAG disabled: no
 	// search tool is registered and the documents API answers 503.
@@ -162,6 +167,9 @@ type Server struct {
 	// workflowModels overrides how workflow LLM nodes resolve a model
 	// (tests); nil resolves through the chat model registry.
 	workflowModels func(modelName string) (model.StreamingModel, error)
+	// cp holds the admin-managed runtime overrides (provider keys, default
+	// quotas) layered over the environment config.
+	cp controlPlane
 }
 
 // NewServer builds the root handler, CORS outermost. Auth endpoints are
@@ -180,6 +188,7 @@ func NewServerWithRunner(deps ServerDeps) (*Server, http.Handler) {
 
 func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s := &Server{deps: deps, metrics: deps.Metrics, mux: http.NewServeMux(), botAgent: deps.Agent}
+	s.reloadControlPlane(context.Background())
 	if deps.Audits != nil {
 		s.deps.Audits = auditRecorder{AuditStore: deps.Audits, log: deps.Log, metrics: s.metrics}
 	}
@@ -235,6 +244,9 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("PATCH /api/profile", s.handlePatchProfile)
 	authed.HandleFunc("GET /api/memories", s.handleListMemories)
 	authed.HandleFunc("POST /api/memories", s.handleCreateMemory)
+	authed.HandleFunc("PATCH /api/memories/{id}", s.handleUpdateMemory)
+	authed.HandleFunc("GET /api/memories/export", s.handleExportMemories)
+	authed.HandleFunc("POST /api/memories/import", s.handleImportMemories)
 	authed.HandleFunc("DELETE /api/memories/{id}", s.handleDeleteMemory)
 	authed.HandleFunc("DELETE /api/memories", s.handleClearMemories)
 	authed.HandleFunc("GET /api/models", s.handleListModels)
@@ -355,6 +367,12 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.privileged(authed, "DELETE /api/admin/models/{id}", auditSpec{CallerType: "admin", Tool: "models", Action: "delete", Role: "admin", PathValues: []string{"id"}}, http.HandlerFunc(s.handleAdminDeleteModel))
 	s.privileged(authed, "PUT /api/admin/users/{id}/budget", auditSpec{CallerType: "admin", Tool: "budget", Action: "update_budget", Role: "admin", Summary: targetSummary}, http.HandlerFunc(s.handleAdminSetBudget))
 	s.privileged(authed, "POST /api/admin/users/{id}/suspend", auditSpec{CallerType: "admin", Tool: "budget", Action: "suspend", Role: "admin", Summary: targetSummary}, http.HandlerFunc(s.handleAdminSuspend))
+	s.privileged(authed, "GET /api/admin/users/{id}/usage", auditSpec{CallerType: "admin", Tool: "usage", Action: "view", Role: "admin", Summary: targetSummary}, http.HandlerFunc(s.handleAdminUserUsage))
+	s.privileged(authed, "GET /api/admin/providers", auditSpec{CallerType: "admin", Tool: "providers", Action: "list", Role: "admin"}, http.HandlerFunc(s.handleAdminListProviders))
+	s.privileged(authed, "PUT /api/admin/providers/{provider}", auditSpec{CallerType: "admin", Tool: "providers", Action: "update", Role: "admin", PathValues: []string{"provider"}, BodyFields: true}, http.HandlerFunc(s.handleAdminUpdateProvider))
+	s.privileged(authed, "DELETE /api/admin/providers/{provider}/key", auditSpec{CallerType: "admin", Tool: "providers", Action: "clear_key", Role: "admin", PathValues: []string{"provider"}}, http.HandlerFunc(s.handleAdminClearProviderKey))
+	s.privileged(authed, "GET /api/admin/quotas", auditSpec{CallerType: "admin", Tool: "quotas", Action: "view", Role: "admin"}, http.HandlerFunc(s.handleAdminGetQuotas))
+	s.privileged(authed, "PUT /api/admin/quotas", auditSpec{CallerType: "admin", Tool: "quotas", Action: "update", Role: "admin", BodyFields: true}, http.HandlerFunc(s.handleAdminSetQuotas))
 	s.privileged(authed, "POST /api/admin/users/{id}/unsuspend", auditSpec{CallerType: "admin", Tool: "budget", Action: "unsuspend", Role: "admin", Summary: targetSummary}, http.HandlerFunc(s.handleAdminUnsuspend))
 
 	s.mux.Handle("/api/", s.requireAuth(s.requireActive(authed)))
