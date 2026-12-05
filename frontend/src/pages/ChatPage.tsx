@@ -82,6 +82,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { HarveyAvatar } from "@/components/HarveyAvatar";
 import { RunLoader } from "@/components/ai/RunLoader";
 import { StreamingText } from "@/components/ai/StreamingText";
+import { ArtifactActionsContext, buildIteratePrompt, type IterateRequest } from "@/components/ai/artifacts";
 import { ThinkingTrace } from "@/components/ai/ThinkingTrace";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import { BranchSwitcher } from "@/features/chat/BranchSwitcher";
@@ -783,6 +784,17 @@ export function ChatPage() {
       }
     : draftSettings;
 
+  function iterateArtifact(req: IterateRequest) {
+    setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n` : "") + buildIteratePrompt(req));
+    setTimeout(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }, 0);
+  }
+  const artifactActions = useMemo(() => ({ onIterate: iterateArtifact }), []);
+
   function switchModel(modelID: string) {
     if (modelID === activeSettings.model) return;
     if (selectedId === null) {
@@ -898,6 +910,7 @@ export function ChatPage() {
   }, []);
 
   return (
+    <ArtifactActionsContext.Provider value={artifactActions}>
     <div className="flex h-full flex-col bg-background">
       {/* ChatGPT / Codex style Header */}
       <header className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2 bg-background/80 backdrop-blur-xs z-10 shrink-0">
@@ -1938,5 +1951,6 @@ export function ChatPage() {
         chunkCount={viewingFile?.chunkCount}
       />
     </div>
+    </ArtifactActionsContext.Provider>
   );
 }

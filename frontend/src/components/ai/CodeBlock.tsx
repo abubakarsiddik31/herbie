@@ -1,6 +1,8 @@
 import React, { isValidElement, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Code as CodeIcon, Eye, Maximize2, RotateCcw, Loader2 } from "lucide-react";
+import { Check, Copy, Code as CodeIcon, Eye, Maximize2, Pencil, RotateCcw, Loader2, Sparkles } from "lucide-react";
 import { useTheme } from "next-themes";
+import { artifactInfo, useArtifactActions, useArtifactDraft } from "@/components/ai/artifacts";
+import { ArtifactEditor, CsvPreview, ExportMenu, MarkdownDocPreview } from "@/components/ai/ArtifactTools";
 import {
   Dialog,
   DialogContent,
@@ -214,8 +216,6 @@ ${trimmed}
   );
 }
 
-const PREVIEWABLE = new Set(["html", "svg", "mermaid"]);
-
 export function CodeBlock({
   children,
   streaming,
@@ -229,11 +229,15 @@ export function CodeBlock({
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === "dark";
 
-  const { language, code } = useMemo(() => getCodeDetails(children), [children]);
-  const isPreviewable = PREVIEWABLE.has(language);
-  const [tab, setTab] = useState<"code" | "preview">(() =>
-    isPreviewable ? "preview" : "code"
-  );
+  const { language, code: originalCode } = useMemo(() => getCodeDetails(children), [children]);
+  const info = artifactInfo(language);
+  const isPreviewable = info !== null;
+  const canEdit = isPreviewable && !streaming;
+  const { onIterate } = useArtifactActions();
+  const { edited, save, revert } = useArtifactDraft(originalCode, canEdit);
+  const code = edited ?? originalCode;
+  const [editing, setEditing] = useState(false);
+  const [tab, setTab] = useState<"code" | "preview">(info?.defaultTab ?? "code");
 
   async function copy() {
     const textToCopy = code || preRef.current?.textContent || "";
@@ -248,11 +252,53 @@ export function CodeBlock({
 
   const previewElement = (
     <>
+      {info?.kind === "document" && <MarkdownDocPreview code={code} />}
+      {info?.kind === "csv" && <CsvPreview code={code} />}
       {language === "mermaid" && (
         <MermaidPreview code={code} isDark={isDark} streaming={streaming} />
       )}
       {language === "svg" && <SvgPreview code={code} />}
       {language === "html" && <HtmlPreview code={code} isDark={isDark} />}
+    </>
+  );
+
+  const artifactActions = canEdit && info && (
+    <>
+      <button
+        type="button"
+        aria-label={editing ? "Stop editing" : "Edit"}
+        title={editing ? "Stop editing" : "Edit"}
+        aria-pressed={editing}
+        onClick={() => setEditing((e) => !e)}
+        className={`rounded-md border p-1.5 transition-colors cursor-pointer ${
+          editing ? "bg-accent text-foreground" : "bg-background/80 text-muted-foreground hover:text-foreground"
+        }`}
+      >
+        <Pencil className="size-3.5" />
+      </button>
+      {edited !== null && (
+        <button
+          type="button"
+          aria-label="Revert edits"
+          title="Revert edits"
+          onClick={revert}
+          className="rounded-md border bg-background/80 p-1.5 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+        >
+          <RotateCcw className="size-3.5" />
+        </button>
+      )}
+      {onIterate && (
+        <button
+          type="button"
+          aria-label="Ask Herbie to revise"
+          title="Ask Herbie to revise this"
+          onClick={() => onIterate({ language, content: code, edited: edited !== null })}
+          className="rounded-md border bg-background/80 p-1.5 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+        >
+          <Sparkles className="size-3.5" />
+        </button>
+      )}
+      <ExportMenu kind={info.kind} source={code} />
     </>
   );
 
@@ -301,6 +347,8 @@ export function CodeBlock({
             </div>
           )}
 
+          {artifactActions}
+
           {isPreviewable && (
             <button
               type="button"
@@ -336,11 +384,16 @@ export function CodeBlock({
       </div>
 
       <div className="relative">
-        {isPreviewable && tab === "preview" ? (
+        {editing && canEdit ? (
+          <div className="space-y-3 p-3">
+            <ArtifactEditor value={code} onChange={save} />
+            {tab === "preview" && previewElement}
+          </div>
+        ) : isPreviewable && tab === "preview" ? (
           <div className="p-3">{previewElement}</div>
         ) : (
           <pre ref={preRef} className="overflow-x-auto p-3 m-0 bg-transparent text-foreground">
-            {children}
+            {edited !== null ? edited : children}
           </pre>
         )}
       </div>
@@ -356,6 +409,7 @@ export function CodeBlock({
                 </span>
               </DialogTitle>
               <div className="flex items-center gap-2 mr-6">
+                {artifactActions}
                 <div className="flex items-center rounded-md border bg-background p-0.5 text-muted-foreground">
                   <button
                     type="button"
@@ -398,7 +452,12 @@ export function CodeBlock({
               </div>
             </DialogHeader>
             <div className="flex-1 overflow-auto p-2">
-              {tab === "preview" ? (
+              {editing && canEdit ? (
+                <div className="grid gap-3 md:grid-cols-2">
+                  <ArtifactEditor value={code} onChange={save} className="min-h-[50vh]" />
+                  <div className="min-w-0">{previewElement}</div>
+                </div>
+              ) : tab === "preview" ? (
                 previewElement
               ) : (
                 <pre className="overflow-x-auto p-4 rounded-md bg-muted/40 font-mono text-xs text-foreground">
