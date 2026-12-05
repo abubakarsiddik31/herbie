@@ -30,6 +30,12 @@ type RunSpec struct {
 	// RagEnabled gates the built-in document search for this run; the
 	// citation guidance joins the prompt exactly when the tool registers.
 	RagEnabled bool
+	// MaxTotalTokens tightens the run's total-token stop below the agent's
+	// own limit (0 = leave the agent limit). BudgetLimited marks that a
+	// user budget, not the per-run hard stop, chose that bound, so a run
+	// that crosses it is reported as a budget cutoff.
+	MaxTotalTokens int
+	BudgetLimited  bool
 }
 
 // clientFactory builds a streaming client for one (provider, model,

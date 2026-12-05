@@ -428,3 +428,56 @@ func TestLoadMetricsConfig(t *testing.T) {
 		t.Fatalf("override = %v %q %v", cfg.MetricsEnabled, cfg.MetricsToken, err)
 	}
 }
+
+func budgetEnv(t *testing.T) {
+	baseVaultEnv(t)
+}
+
+func TestLoadBudgetDefaultsAreUnlimited(t *testing.T) {
+	budgetEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := BudgetConfig{WarnPercent: 80}
+	if cfg.Budget != want {
+		t.Fatalf("Budget = %+v, want %+v", cfg.Budget, want)
+	}
+}
+
+func TestLoadBudgetOverrides(t *testing.T) {
+	budgetEnv(t)
+	t.Setenv("BUDGET_DEFAULT_DAILY_TOKENS", "1000")
+	t.Setenv("BUDGET_DEFAULT_MONTHLY_TOKENS", "25000")
+	t.Setenv("BUDGET_DEFAULT_DAILY_USD", "1.5")
+	t.Setenv("BUDGET_DEFAULT_MONTHLY_USD", "20")
+	t.Setenv("BUDGET_WARN_PERCENT", "90")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := BudgetConfig{DailyTokens: 1000, MonthlyTokens: 25000, DailyMicroUSD: 1_500_000, MonthlyMicroUSD: 20_000_000, WarnPercent: 90}
+	if cfg.Budget != want {
+		t.Fatalf("Budget = %+v, want %+v", cfg.Budget, want)
+	}
+}
+
+func TestLoadBudgetRejectsBadValues(t *testing.T) {
+	for _, tc := range []struct{ key, val string }{
+		{"BUDGET_DEFAULT_DAILY_TOKENS", "-1"},
+		{"BUDGET_DEFAULT_MONTHLY_TOKENS", "lots"},
+		{"BUDGET_DEFAULT_DAILY_USD", "-0.5"},
+		{"BUDGET_DEFAULT_MONTHLY_USD", "NaN"},
+		{"BUDGET_WARN_PERCENT", "0"},
+		{"BUDGET_WARN_PERCENT", "101"},
+		{"BUDGET_WARN_PERCENT", "x"},
+	} {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			budgetEnv(t)
+			t.Setenv(tc.key, tc.val)
+			if _, err := Load(); err == nil {
+				t.Fatalf("%s=%s should be rejected", tc.key, tc.val)
+			}
+		})
+	}
+}

@@ -3,7 +3,10 @@ import { renderHook } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { useChat } from "./useChat";
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 import { useAuth } from "@/stores/auth";
 
 const sseBody = (frames: string[]) =>
@@ -245,5 +248,69 @@ describe("useChat prompt id remap", () => {
     });
     const user = result.current.messages.find((m) => m.role === "user");
     expect(user?.id).toBe("srv-user");
+  });
+});
+
+describe("useChat budget errors", () => {
+  beforeEach(() => {
+    vi.mocked(toast.error).mockClear();
+    server.use(http.get("*/api/conversations/c1/run", () => HttpResponse.json({ active: false })));
+  });
+
+  it("toasts the reset time when the server answers 429 budget_exceeded", async () => {
+    server.use(
+      http.post("*/api/conversations/c1/messages", () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "budget_exceeded", message: "usage budget reached",
+              window: "daily", metric: "tokens", limit: 1000, used: 1000, resetsAt: "2026-12-05T00:00:00.000Z",
+            },
+          },
+          { status: 429 },
+        ),
+      ),
+    );
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      await expect(result.current.send("hi", "c1")).rejects.toMatchObject({ code: "budget_exceeded", status: 429 });
+    });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    const text = vi.mocked(toast.error).mock.calls[0][0] as string;
+    expect(text).toContain("daily token budget");
+    expect(text).toContain("Dec 5, 00:00 UTC");
+  });
+
+  it("toasts a suspension message on 403 account_suspended", async () => {
+    server.use(
+      http.post("*/api/conversations/c1/messages", () =>
+        HttpResponse.json({ error: { code: "account_suspended", message: "account suspended" } }, { status: 403 }),
+      ),
+    );
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      await expect(result.current.send("hi", "c1")).rejects.toMatchObject({ code: "account_suspended" });
+    });
+    expect(vi.mocked(toast.error).mock.calls[0][0]).toContain("suspended");
+  });
+
+  it("toasts when a run is cut off mid-stream by the budget", async () => {
+    server.use(
+      http.post("*/api/conversations/c1/messages", () =>
+        new HttpResponse(
+          sseBody([
+            'event: delta\ndata: {"text":"par"}\n\n',
+            'event: error\ndata: {"stage":"budget","message":"usage budget reached"}\n\n',
+          ]),
+          { headers: { "Content-Type": "text/event-stream" } },
+        ),
+      ),
+    );
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      await result.current.send("hi", "c1");
+    });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(result.current.status).toBe("error");
   });
 });

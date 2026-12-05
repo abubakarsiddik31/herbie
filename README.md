@@ -175,6 +175,19 @@ Tuning knobs (see `.env.example`): `BOT_RUNNER_ENABLED`, `BOT_RUNNER_CONCURRENCY
 
 ---
 
+## Per-user budgets
+
+Operators can cap spend per user without code changes. Set instance-wide defaults with
+`BUDGET_DEFAULT_DAILY_TOKENS`, `BUDGET_DEFAULT_MONTHLY_TOKENS`, `BUDGET_DEFAULT_DAILY_USD`,
+`BUDGET_DEFAULT_MONTHLY_USD` (all default to `0` = unlimited) and `BUDGET_WARN_PERCENT`
+(default `80`). Windows are UTC calendar days and months and are computed from the existing
+usage ledger. Admins override caps per user (blank inherits the default, `0` is unlimited) and
+suspend or unsuspend accounts from **User budgets** in the sidebar, or via
+`PUT /api/admin/users/{id}/budget` and `POST /api/admin/users/{id}/(un)suspend`. Chat, compare,
+bots and workflows are refused with `429 budget_exceeded` once a cap is reached; suspended users get
+`403 account_suspended` but can still export or delete their data. Users see their own state at
+`GET /api/usage/budget`, a warning banner past the threshold, and a meter on the Usage page.
+
 ## Testing & Quality Gates
 
 Herbie enforces strict quality gates across both backend and frontend.

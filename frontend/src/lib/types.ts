@@ -386,3 +386,45 @@ export interface CompareResponse {
   promptMessageId: string;
   results: CompareResult[];
 }
+
+export type BudgetState = "ok" | "warn" | "exceeded";
+export type BudgetWindow = "daily" | "monthly";
+export type BudgetMetric = "tokens" | "usd";
+
+export interface BudgetUsedLimit { used: number; limit: number }
+export interface BudgetWindowStatus {
+  tokens: BudgetUsedLimit;
+  costUsd: BudgetUsedLimit;
+  resetsAt: string;
+}
+export interface BudgetStatus {
+  state: BudgetState;
+  suspended: boolean;
+  suspendedReason?: string;
+  warnPercent: number;
+  breach: { window: BudgetWindow; metric: BudgetMetric } | null;
+  daily: BudgetWindowStatus;
+  monthly: BudgetWindowStatus;
+}
+
+export interface BudgetCaps {
+  dailyTokens: number | null;
+  monthlyTokens: number | null;
+  dailyUsd: number | null;
+  monthlyUsd: number | null;
+}
+export interface AdminUserBudget {
+  limits: BudgetCaps;
+  effective: { dailyTokens: number; monthlyTokens: number; dailyUsd: number; monthlyUsd: number };
+  usage: { dayTokens: number; monthTokens: number; dayCostUsd: number; monthCostUsd: number };
+  state: BudgetState;
+}
+export interface AdminUser {
+  id: string;
+  email: string;
+  role: string;
+  createdAt: string;
+  suspended: boolean;
+  suspendedReason: string;
+  budget: AdminUserBudget;
+}

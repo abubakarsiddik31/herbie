@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/abubakarsiddik31/golem-chatbot/internal/auth"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/auth/oauth"
@@ -22,6 +23,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/vault"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
+	"github.com/abubakarsiddik31/golem/model"
 )
 
 // ServerDeps carries the wired collaborators. Stores are narrow interfaces
@@ -52,16 +54,22 @@ type ServerDeps struct {
 	ModelCatalog     ModelCatalogStore
 	Titles           TitleGenerator
 	Usage            UsageStore
-	Tools            ToolStore
-	Pending          PendingStore
-	Bots             BotStore
-	BotMemories      BotMemoryStore
-	BotFiles         BotFileStore
-	BotRuns          BotRunStore
-	BotRoutines      BotRoutineStore
-	Agent            *chat.Agent
-	Rates            cost.Table
-	ModelKeys        chat.ProviderKeys
+	// Budgets and Spend enforce per-user caps and suspension; nil Budgets
+	// leaves runs unrestricted (offline unit servers).
+	Budgets BudgetStore
+	Spend   SpendStore
+	// Now overrides the clock the budget windows use (tests).
+	Now         func() time.Time
+	Tools       ToolStore
+	Pending     PendingStore
+	Bots        BotStore
+	BotMemories BotMemoryStore
+	BotFiles    BotFileStore
+	BotRuns     BotRunStore
+	BotRoutines BotRoutineStore
+	Agent       *chat.Agent
+	Rates       cost.Table
+	ModelKeys   chat.ProviderKeys
 	// RagSearch retrieves document chunks and returns the query
 	// embedding's exact usage for metering. Nil = RAG disabled: no
 	// search tool is registered and the documents API answers 503.
@@ -146,6 +154,12 @@ type Server struct {
 	// process; nil in unit servers that build Server directly).
 	authLimiter    *ratelimit.Limiter
 	trustedProxies []netip.Prefix
+	// bud holds the in-process budget reservations and suspension cache;
+	// like runs, it assumes a single server instance.
+	bud budgetRuntime
+	// workflowModels overrides how workflow LLM nodes resolve a model
+	// (tests); nil resolves through the chat model registry.
+	workflowModels func(modelName string) (model.StreamingModel, error)
 }
 
 // NewServer builds the root handler, CORS outermost. Auth endpoints are
@@ -262,6 +276,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.privileged(authed, "PATCH /api/tools/{id}", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "update", PathValues: []string{"id"}, BodyFields: true}, http.HandlerFunc(s.handlePatchTool))
 	s.privileged(authed, "DELETE /api/tools/{id}", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "delete", PathValues: []string{"id"}}, http.HandlerFunc(s.handleDeleteTool))
 	authed.HandleFunc("GET /api/usage/summary", s.handleUsageSummary)
+	authed.HandleFunc("GET /api/usage/budget", s.handleUsageBudget)
 	authed.HandleFunc("POST /api/documents", s.handleUploadDocument)
 	authed.HandleFunc("GET /api/documents", s.handleListDocuments)
 	authed.HandleFunc("GET /api/documents/{id}/content", s.handleGetDocumentContent)
@@ -333,8 +348,11 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.privileged(authed, "POST /api/admin/models", auditSpec{CallerType: "admin", Tool: "models", Action: "create", Role: "admin", BodyFields: true, ResultID: true}, http.HandlerFunc(s.handleAdminUpsertModel))
 	s.privileged(authed, "PATCH /api/admin/models/{id}", auditSpec{CallerType: "admin", Tool: "models", Action: "update", Role: "admin", PathValues: []string{"id"}, BodyFields: true}, http.HandlerFunc(s.handleAdminUpsertModel))
 	s.privileged(authed, "DELETE /api/admin/models/{id}", auditSpec{CallerType: "admin", Tool: "models", Action: "delete", Role: "admin", PathValues: []string{"id"}}, http.HandlerFunc(s.handleAdminDeleteModel))
+	s.privileged(authed, "PUT /api/admin/users/{id}/budget", auditSpec{CallerType: "admin", Tool: "budget", Action: "update_budget", Role: "admin", Summary: targetSummary}, http.HandlerFunc(s.handleAdminSetBudget))
+	s.privileged(authed, "POST /api/admin/users/{id}/suspend", auditSpec{CallerType: "admin", Tool: "budget", Action: "suspend", Role: "admin", Summary: targetSummary}, http.HandlerFunc(s.handleAdminSuspend))
+	s.privileged(authed, "POST /api/admin/users/{id}/unsuspend", auditSpec{CallerType: "admin", Tool: "budget", Action: "unsuspend", Role: "admin", Summary: targetSummary}, http.HandlerFunc(s.handleAdminUnsuspend))
 
-	s.mux.Handle("/api/", s.requireAuth(authed))
+	s.mux.Handle("/api/", s.requireAuth(s.requireActive(authed)))
 
 	return s, withCORS(deps.Cfg.FrontendOrigin, requestID(s.instrument(s.recoverPanics(s.mux))))
 }

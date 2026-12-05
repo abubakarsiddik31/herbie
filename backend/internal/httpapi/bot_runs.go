@@ -115,6 +115,11 @@ func (s *Server) handleCreateBotTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if denial := s.budgetDenialFor(r.Context(), userID); denial != nil {
+		writeBudgetDenial(w, denial)
+		return
+	}
+
 	// Resolve the conversation: an explicit one must already be scoped to
 	// this bot; otherwise a fresh bot conversation is opened exactly the way
 	// handleCreateBotConversation does (model + RAG inherited, bot_id set).

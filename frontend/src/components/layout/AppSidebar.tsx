@@ -863,6 +863,22 @@ export function AppSidebar() {
             <Gauge className="size-3.5 shrink-0" />
             <span className="flex-1">Usage</span>
           </Link>
+
+          {user?.role === "admin" && (
+            <Link
+              to="/admin/budgets"
+              onClick={() => setMobileOpen(false)}
+              className={cn(
+                "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                isNavActive("/admin/budgets")
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold"
+                  : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+              )}
+            >
+              <Gauge className="size-3.5 shrink-0" />
+              <span className="flex-1">User budgets</span>
+            </Link>
+          )}
         </div>
 
         {/* Search bar */}

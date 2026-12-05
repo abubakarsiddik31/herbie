@@ -194,6 +194,13 @@ func (s *Server) routineConversation(ctx context.Context, routine storage.BotRou
 // the occurrence rather than retrying it every tick. Only a failure before
 // the busy-check leaves last_run alone, so the next tick retries.
 func (s *Server) fireRoutine(ctx context.Context, routine storage.BotRoutine) {
+	// A suspended owner's routines do not run; the occurrence is consumed so
+	// it is not retried every tick. Exhausted budgets still enqueue: the
+	// runner refuses them and the run history records why.
+	if _, suspended := s.suspended(ctx, routine.UserID); suspended {
+		_ = s.deps.BotRoutines.SetLastRun(ctx, routine.ID, time.Now())
+		return
+	}
 	conv, err := s.routineConversation(ctx, routine)
 	if err != nil {
 		s.deps.Log.Error("routine conversation", "err", err, "routine_id", routine.ID)
@@ -474,6 +481,10 @@ func (s *Server) handleRunRoutineNow(w http.ResponseWriter, r *http.Request) {
 	}
 	if bot.IsArchived {
 		writeError(w, http.StatusBadRequest, "bot_archived", "archived bots cannot run routines")
+		return
+	}
+	if denial := s.budgetDenialFor(ctx, userID); denial != nil {
+		writeBudgetDenial(w, denial)
 		return
 	}
 	conv, err := s.routineConversation(ctx, routine)

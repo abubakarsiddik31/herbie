@@ -99,6 +99,13 @@ const server = setupServer(
     requestedDays = d;
     return HttpResponse.json(mockUsageData);
   }),
+  http.get("*/api/usage/budget", () =>
+    HttpResponse.json({
+      state: "ok", suspended: false, warnPercent: 80, breach: null,
+      daily: { tokens: { used: 0, limit: 0 }, costUsd: { used: 0, limit: 0 }, resetsAt: "2026-12-05T00:00:00.000Z" },
+      monthly: { tokens: { used: 0, limit: 0 }, costUsd: { used: 0, limit: 0 }, resetsAt: "2027-01-01T00:00:00.000Z" },
+    }),
+  ),
 );
 
 beforeAll(() => server.listen());

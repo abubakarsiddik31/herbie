@@ -1,4 +1,4 @@
-h1:Zip7YIEt5sFfks2eITqbCVIogR8KEgPSfRhR90xJyf0=
+h1:XTMaoe3txmEiwC7OyttvCg5OK1YgBn8z1hqGsWmrm3Q=
 00001_init.sql h1:JzcSZ+hS8j4FBAEasJFC0KyqFe8QRjnFIzvK0l53Y8c=
 20260831070441_add_user_tools.sql h1:n33/K0eZGdHtRI+bx6ZatvlLEfNacVO1BPCCAkewmAE=
 20260831144933_pending_call_surrogate_id.sql h1:5IOIo7ZQte1f++QNHqs1eJrsPbsQdLaoi1kE0JyxefQ=
@@ -34,3 +34,4 @@ h1:Zip7YIEt5sFfks2eITqbCVIogR8KEgPSfRhR90xJyf0=
 20261127100000_conversation_summary.sql h1:uwiWmABRLTRqfyUvscicU3aAR8Usf902vmiodEFedOk=
 20261128100000_message_client_id.sql h1:WR1msnDQaVLsQwM1xE4I87jK+Dw8fLjqPtJh+M0z0Ks=
 20261204103017_audit_request_id.sql h1:Vomi7H6hCWaUDgJfTpO2c5VdrN6fe0pBBRGBweJQ3Gk=
+20261205100000_user_budgets.sql h1:drnZd049sAsaPpncpNeqsoxuOHBJsYLMosKwFowjG7E=
