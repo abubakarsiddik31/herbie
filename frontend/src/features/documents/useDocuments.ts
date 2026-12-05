@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ApiError, BASE, tryRefresh } from "@/lib/api";
+import { ApiError, BASE, apiFetch, tryRefresh } from "@/lib/api";
 import { useAuth } from "@/stores/auth";
 import type { DocumentRec } from "@/lib/types";
 
@@ -38,7 +38,7 @@ export function useDocuments() {
 // How often the documents list refetches: every 2s while ingestion is still
 // running somewhere, otherwise not at all.
 export function pollIntervalFor(docs: DocumentRec[] | undefined): number | false {
-  return docs?.some((d) => d.status === "processing") ? 2000 : false;
+  return docs?.some((d) => d.status === "processing" || d.status === "pending") ? 2000 : false;
 }
 
 async function documentsFetch(method: string, path = "", body?: FormData): Promise<Response> {
@@ -114,7 +114,7 @@ export function useDocumentActions() {
       try {
         const doc = await uploadWithProgress(file, setProgress);
         invalidate();
-        toast.success(`${file.name} indexed`);
+        toast.success(`${file.name} uploaded, indexing in the background`);
         return doc;
       } catch (err) {
         toast.error(err instanceof ApiError ? err.message : "Upload failed");
@@ -143,5 +143,21 @@ export function useDocumentActions() {
     onError: (err) => toast.error(err instanceof ApiError ? err.message : "Failed to delete document"),
   });
 
-  return { upload, remove, progress, accepting: ACCEPTED };
+  const retry = useRetryDocument();
+
+  return { upload, remove, retry, progress, accepting: ACCEPTED };
+}
+
+/** Requeue a failed document for ingestion with a fresh attempt budget. */
+export function useRetryDocument() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => apiFetch<DocumentRec>(`/api/documents/${id}/retry`, { method: "POST" }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["documents"] });
+      void queryClient.invalidateQueries({ queryKey: ["project"] });
+      toast.success("Retrying ingestion");
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : "Could not retry document"),
+  });
 }

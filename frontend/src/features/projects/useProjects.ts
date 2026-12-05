@@ -38,7 +38,7 @@ export function useProject(id: string | null) {
     enabled: id !== null,
     refetchInterval: (query) => {
       // Poll if any file is processing
-      const hasProcessing = query.state.data?.files.some((f) => f.status === "processing");
+      const hasProcessing = query.state.data?.files.some((f) => f.status === "processing" || f.status === "pending");
       return hasProcessing ? 2500 : false;
     },
   });

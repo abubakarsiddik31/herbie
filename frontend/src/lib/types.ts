@@ -131,10 +131,12 @@ export interface DocumentRec {
   filename: string;
   mime: string;
   sizeBytes: number;
-  status: "processing" | "ready" | "failed";
+  status: "pending" | "processing" | "ready" | "failed";
   error?: string;
   chunkCount: number;
   createdAt: string;
+  projectId?: string;
+  attempts?: number;
 }
 
 export interface UsageDocumentRow {
