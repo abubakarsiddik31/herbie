@@ -40,7 +40,10 @@ type NodeExecutionResult struct {
 	NodeID     string    `json:"nodeId"`
 	NodeName   string    `json:"nodeName"`
 	NodeType   string    `json:"nodeType"`
-	Status     string    `json:"status"` // success, failed, skipped
+	Status     string    `json:"status"`               // success, failed, skipped
+	Handled    bool      `json:"handled,omitempty"`    // failed, but onError routed the run onward
+	Attempts   int       `json:"attempts,omitempty"`   // >1 when retries were used
+	Iterations int       `json:"iterations,omitempty"` // loop nodes: body runs
 	Input      any       `json:"input,omitempty"`
 	Output     any       `json:"output,omitempty"`
 	Error      string    `json:"error,omitempty"`

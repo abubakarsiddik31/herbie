@@ -34,6 +34,12 @@ type WorkflowStore interface {
 	ListRuns(ctx context.Context, workflowID, userID string, limit int) ([]storage.WorkflowRun, error)
 	UpdateRun(ctx context.Context, r storage.WorkflowRun) error
 
+	ListVersions(ctx context.Context, workflowID, userID string) ([]storage.WorkflowVersion, error)
+	GetVersion(ctx context.Context, workflowID, userID string, version int) (storage.WorkflowVersion, error)
+	Rollback(ctx context.Context, workflowID, userID string, version int) (storage.Workflow, error)
+	ListScheduled(ctx context.Context) ([]storage.Workflow, error)
+	ClaimScheduled(ctx context.Context, id string, prev *time.Time, now time.Time) (bool, error)
+
 	CreateCredential(ctx context.Context, c storage.WorkflowCredential) (storage.WorkflowCredential, error)
 	GetCredential(ctx context.Context, id, userID string) (storage.WorkflowCredential, error)
 	GetCredentialByProvider(ctx context.Context, userID, provider string) (storage.WorkflowCredential, error)
@@ -60,10 +66,29 @@ type workflowDTO struct {
 	IsActive            bool            `json:"isActive"`
 	CreatedAt           string          `json:"createdAt"`
 	UpdatedAt           string          `json:"updatedAt"`
+	ScheduleCron        string          `json:"scheduleCron"`
+	ScheduleTimezone    string          `json:"scheduleTimezone"`
+	NextRunAt           *string         `json:"nextRunAt"`
+	Version             int             `json:"version"`
 }
 
 func toWorkflowDTO(w storage.Workflow) workflowDTO {
+	var next *string
+	if w.IsActive && w.TriggerType == "schedule" && w.ScheduleCron != "" {
+		last := w.CreatedAt
+		if w.LastScheduledAt != nil {
+			last = *w.LastScheduledAt
+		}
+		if n := workflow.NextFire(w.ScheduleCron, w.ScheduleTimezone, last); !n.IsZero() {
+			str := n.UTC().Format(timeRFC3339)
+			next = &str
+		}
+	}
 	return workflowDTO{
+		ScheduleCron:        w.ScheduleCron,
+		ScheduleTimezone:    w.ScheduleTimezone,
+		NextRunAt:           next,
+		Version:             w.Version,
 		ID:                  w.ID,
 		Name:                w.Name,
 		Description:         w.Description,
@@ -94,6 +119,10 @@ type workflowRunDTO struct {
 	DurationMs    int64           `json:"durationMs"`
 	CreatedAt     string          `json:"createdAt"`
 	FinishedAt    *string         `json:"finishedAt"`
+	// WorkflowVersion is the graph version the run executed; ReplayOf is the
+	// run it re-executed (replays only).
+	WorkflowVersion int     `json:"workflowVersion"`
+	ReplayOf        *string `json:"replayOf"`
 }
 
 func toWorkflowRunDTO(r storage.WorkflowRun) workflowRunDTO {
@@ -114,6 +143,9 @@ func toWorkflowRunDTO(r storage.WorkflowRun) workflowRunDTO {
 		DurationMs:    r.DurationMs,
 		CreatedAt:     r.CreatedAt.UTC().Format(timeRFC3339),
 		FinishedAt:    finishedStr,
+
+		WorkflowVersion: r.WorkflowVersion,
+		ReplayOf:        r.ReplayOf,
 	}
 }
 
@@ -214,10 +246,18 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 		ToolDescription     string          `json:"toolDescription"`
 		ToolRequireApproval *bool           `json:"toolRequireApproval"`
 		IsActive            bool            `json:"isActive"`
+		ScheduleCron        string          `json:"scheduleCron"`
+		ScheduleTimezone    string          `json:"scheduleTimezone"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "malformed request body")
 		return
+	}
+	if req.TriggerType == "schedule" || req.ScheduleCron != "" {
+		if _, _, err := workflow.ParseSchedule(req.ScheduleCron, req.ScheduleTimezone); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
+			return
+		}
 	}
 	if strings.TrimSpace(req.Name) == "" {
 		writeError(w, http.StatusBadRequest, "invalid_argument", "workflow name is required")
@@ -246,6 +286,8 @@ func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
 		ToolDescription:     req.ToolDescription,
 		ToolRequireApproval: requireApproval,
 		IsActive:            req.IsActive,
+		ScheduleCron:        strings.TrimSpace(req.ScheduleCron),
+		ScheduleTimezone:    req.ScheduleTimezone,
 	})
 	if err != nil {
 		if errors.Is(err, storage.ErrDuplicate) {
@@ -298,9 +340,23 @@ func (s *Server) handlePatchWorkflow(w http.ResponseWriter, r *http.Request) {
 		ToolDescription     *string          `json:"toolDescription"`
 		ToolRequireApproval *bool            `json:"toolRequireApproval"`
 		IsActive            *bool            `json:"isActive"`
+		ScheduleCron        *string          `json:"scheduleCron"`
+		ScheduleTimezone    *string          `json:"scheduleTimezone"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "malformed request body")
+		return
+	}
+	if req.ScheduleCron != nil {
+		trimmed := strings.TrimSpace(*req.ScheduleCron)
+		req.ScheduleCron = &trimmed
+	}
+	if err := s.validatePatchedSchedule(r.Context(), id, userID, req.TriggerType, req.ScheduleCron, req.ScheduleTimezone); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "workflow not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
 		return
 	}
 
@@ -317,6 +373,8 @@ func (s *Server) handlePatchWorkflow(w http.ResponseWriter, r *http.Request) {
 		ToolDescription:     req.ToolDescription,
 		ToolRequireApproval: req.ToolRequireApproval,
 		IsActive:            req.IsActive,
+		ScheduleCron:        req.ScheduleCron,
+		ScheduleTimezone:    req.ScheduleTimezone,
 	})
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -409,6 +467,8 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 		Status:        "running",
 		TriggerSource: "manual",
 		InputData:     inputBytes,
+
+		WorkflowVersion: wf.Version,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "failed to record run start")
@@ -524,6 +584,8 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 			Error:         errStr,
 			DurationMs:    res.DurationMs,
 			CreatedAt:     runRecord.CreatedAt,
+
+			WorkflowVersion: wf.Version,
 		}),
 	})
 }
@@ -753,6 +815,8 @@ func (s *Server) handlePublicWebhook(w http.ResponseWriter, r *http.Request) {
 		Status:        "running",
 		TriggerSource: "webhook",
 		InputData:     inputBytes,
+
+		WorkflowVersion: wf.Version,
 	})
 
 	runID := runRecord.ID

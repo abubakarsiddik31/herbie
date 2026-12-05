@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -30,6 +31,25 @@ type Workflow struct {
 	IsActive            bool            `json:"isActive"`
 	CreatedAt           time.Time       `json:"createdAt"`
 	UpdatedAt           time.Time       `json:"updatedAt"`
+
+	// ScheduleCron/ScheduleTimezone drive the "schedule" trigger;
+	// LastScheduledAt is the scheduler's compare-and-swap cursor.
+	ScheduleCron     string     `json:"scheduleCron"`
+	ScheduleTimezone string     `json:"scheduleTimezone"`
+	LastScheduledAt  *time.Time `json:"lastScheduledAt"`
+	// Version is the current graph version (see WorkflowVersion).
+	Version int `json:"version"`
+}
+
+// WorkflowVersion is an immutable snapshot of a workflow graph.
+type WorkflowVersion struct {
+	WorkflowID string          `json:"workflowId"`
+	Version    int             `json:"version"`
+	Name       string          `json:"name"`
+	Nodes      json.RawMessage `json:"nodes"`
+	Edges      json.RawMessage `json:"edges"`
+	Note       string          `json:"note"`
+	CreatedAt  time.Time       `json:"createdAt"`
 }
 
 type WorkflowPatch struct {
@@ -45,6 +65,10 @@ type WorkflowPatch struct {
 	ToolDescription     *string
 	ToolRequireApproval *bool
 	IsActive            *bool
+	ScheduleCron        *string
+	ScheduleTimezone    *string
+	// VersionNote labels the snapshot recorded when the graph changes.
+	VersionNote string
 }
 
 type WorkflowRun struct {
@@ -60,6 +84,10 @@ type WorkflowRun struct {
 	DurationMs    int64           `json:"durationMs"`
 	CreatedAt     time.Time       `json:"createdAt"`
 	FinishedAt    *time.Time      `json:"finishedAt"`
+	// WorkflowVersion is the graph version the run executed (0 = unknown).
+	WorkflowVersion int `json:"workflowVersion"`
+	// ReplayOf is the run this one re-executed, when it is a replay.
+	ReplayOf *string `json:"replayOf"`
 }
 
 type WorkflowCredential struct {
@@ -76,15 +104,23 @@ type WorkflowCredential struct {
 }
 
 type Workflows struct {
-	pool *pgxpool.Pool
+	pool        *pgxpool.Pool
+	maxVersions int
 }
 
 func NewWorkflows(pool *pgxpool.Pool) *Workflows {
 	return &Workflows{pool: pool}
 }
 
+// WithMaxVersions sets how many graph snapshots are retained per workflow.
+func (s *Workflows) WithMaxVersions(n int) *Workflows {
+	s.maxVersions = n
+	return s
+}
+
 const workflowColumns = `id, user_id::text, name, description, trigger_type, webhook_slug, webhook_secret,
-	nodes, edges, expose_as_tool, tool_name, tool_description, tool_require_approval, is_active, created_at, updated_at`
+	nodes, edges, expose_as_tool, tool_name, tool_description, tool_require_approval, is_active, created_at, updated_at,
+	schedule_cron, schedule_timezone, last_scheduled_at, version`
 
 func scanWorkflow(row pgx.Row) (Workflow, error) {
 	var w Workflow
@@ -92,6 +128,7 @@ func scanWorkflow(row pgx.Row) (Workflow, error) {
 		&w.ID, &w.UserID, &w.Name, &w.Description, &w.TriggerType, &w.WebhookSlug, &w.WebhookSecret,
 		&w.Nodes, &w.Edges, &w.ExposeAsTool, &w.ToolName, &w.ToolDescription, &w.ToolRequireApproval, &w.IsActive,
 		&w.CreatedAt, &w.UpdatedAt,
+		&w.ScheduleCron, &w.ScheduleTimezone, &w.LastScheduledAt, &w.Version,
 	)
 	return w, err
 }
@@ -112,19 +149,35 @@ func (s *Workflows) Create(ctx context.Context, w Workflow) (Workflow, error) {
 	if w.WebhookSlug != nil && strings.TrimSpace(*w.WebhookSlug) == "" {
 		w.WebhookSlug = nil
 	}
-	row := s.pool.QueryRow(ctx,
+	if w.ScheduleTimezone == "" {
+		w.ScheduleTimezone = "UTC"
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Workflow{}, fmt.Errorf("create workflow: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	row := tx.QueryRow(ctx,
 		`INSERT INTO workflows (id, user_id, name, description, trigger_type, webhook_slug, webhook_secret,
-		 nodes, edges, expose_as_tool, tool_name, tool_description, tool_require_approval, is_active)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		 nodes, edges, expose_as_tool, tool_name, tool_description, tool_require_approval, is_active,
+		 schedule_cron, schedule_timezone, last_scheduled_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
 		 RETURNING `+workflowColumns,
 		w.ID, w.UserID, w.Name, w.Description, w.TriggerType, w.WebhookSlug, w.WebhookSecret,
 		w.Nodes, w.Edges, w.ExposeAsTool, w.ToolName, w.ToolDescription, w.ToolRequireApproval, w.IsActive,
+		w.ScheduleCron, w.ScheduleTimezone,
 	)
 	out, err := scanWorkflow(row)
 	if err != nil {
 		if isDuplicate(err) {
 			return Workflow{}, ErrDuplicate
 		}
+		return Workflow{}, fmt.Errorf("create workflow: %w", err)
+	}
+	if err := s.snapshotVersion(ctx, tx, out, "initial"); err != nil {
+		return Workflow{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return Workflow{}, fmt.Errorf("create workflow: %w", err)
 	}
 	return out, nil
@@ -205,8 +258,52 @@ func (s *Workflows) ListActiveTools(ctx context.Context, userID string) ([]Workf
 }
 
 func (s *Workflows) Update(ctx context.Context, id, userID string, patch WorkflowPatch) (Workflow, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Workflow{}, fmt.Errorf("update workflow: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock the row so concurrent saves get distinct, gap-free versions.
+	var (
+		curNodes, curEdges         json.RawMessage
+		curCron, curTZ, curTrigger string
+		curActive                  bool
+	)
+	err = tx.QueryRow(ctx,
+		`SELECT nodes, edges, schedule_cron, schedule_timezone, trigger_type, is_active
+		 FROM workflows WHERE id = $1 AND user_id = $2 FOR UPDATE`, id, userID,
+	).Scan(&curNodes, &curEdges, &curCron, &curTZ, &curTrigger, &curActive)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Workflow{}, ErrNotFound
+	}
+	if err != nil {
+		return Workflow{}, fmt.Errorf("update workflow: %w", err)
+	}
+	graphChanged := (patch.Nodes != nil && !graphJSONEqual(curNodes, *patch.Nodes)) ||
+		(patch.Edges != nil && !graphJSONEqual(curEdges, *patch.Edges))
+
 	sets := []string{"updated_at = now()"}
 	args := []any{id, userID}
+	if graphChanged {
+		sets = append(sets, "version = version + 1")
+	}
+	if patch.ScheduleCron != nil {
+		args = append(args, *patch.ScheduleCron)
+		sets = append(sets, fmt.Sprintf("schedule_cron = $%d", len(args)))
+	}
+	if patch.ScheduleTimezone != nil {
+		args = append(args, *patch.ScheduleTimezone)
+		sets = append(sets, fmt.Sprintf("schedule_timezone = $%d", len(args)))
+	}
+	// Re-arming a schedule (new cron/tz, trigger or activation change)
+	// restarts its clock so the old cursor cannot trigger a catch-up fire.
+	if (patch.ScheduleCron != nil && *patch.ScheduleCron != curCron) ||
+		(patch.ScheduleTimezone != nil && *patch.ScheduleTimezone != curTZ) ||
+		(patch.TriggerType != nil && *patch.TriggerType != curTrigger) ||
+		(patch.IsActive != nil && *patch.IsActive != curActive) {
+		sets = append(sets, "last_scheduled_at = now()")
+	}
 
 	if patch.Name != nil {
 		args = append(args, *patch.Name)
@@ -264,7 +361,7 @@ func (s *Workflows) Update(ctx context.Context, id, userID string, patch Workflo
 		`UPDATE workflows SET %s WHERE id = $1 AND user_id = $2 RETURNING `+workflowColumns,
 		strings.Join(sets, ", "),
 	)
-	row := s.pool.QueryRow(ctx, query, args...)
+	row := tx.QueryRow(ctx, query, args...)
 	out, err := scanWorkflow(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Workflow{}, ErrNotFound
@@ -273,6 +370,14 @@ func (s *Workflows) Update(ctx context.Context, id, userID string, patch Workflo
 		if isDuplicate(err) {
 			return Workflow{}, ErrDuplicate
 		}
+		return Workflow{}, fmt.Errorf("update workflow: %w", err)
+	}
+	if graphChanged {
+		if err := s.snapshotVersion(ctx, tx, out, patch.VersionNote); err != nil {
+			return Workflow{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return Workflow{}, fmt.Errorf("update workflow: %w", err)
 	}
 	return out, nil
@@ -292,14 +397,15 @@ func (s *Workflows) Delete(ctx context.Context, id, userID string) error {
 // WorkflowRuns store methods
 
 const workflowRunColumns = `id, workflow_id::text, user_id::text, status, trigger_source,
-	input_data, output_data, node_results, error, duration_ms, created_at, finished_at`
+	input_data, output_data, node_results, error, duration_ms, created_at, finished_at,
+	workflow_version, replay_of::text`
 
 func scanWorkflowRun(row pgx.Row) (WorkflowRun, error) {
 	var r WorkflowRun
 	err := row.Scan(
 		&r.ID, &r.WorkflowID, &r.UserID, &r.Status, &r.TriggerSource,
 		&r.InputData, &r.OutputData, &r.NodeResults, &r.Error, &r.DurationMs,
-		&r.CreatedAt, &r.FinishedAt,
+		&r.CreatedAt, &r.FinishedAt, &r.WorkflowVersion, &r.ReplayOf,
 	)
 	return r, err
 }
@@ -321,10 +427,12 @@ func (s *Workflows) CreateRun(ctx context.Context, r WorkflowRun) (WorkflowRun, 
 		r.NodeResults = json.RawMessage("{}")
 	}
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO workflow_runs (id, workflow_id, user_id, status, trigger_source, input_data, output_data, node_results, error, duration_ms)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`INSERT INTO workflow_runs (id, workflow_id, user_id, status, trigger_source, input_data, output_data, node_results, error, duration_ms,
+		 workflow_version, replay_of)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		 RETURNING `+workflowRunColumns,
 		r.ID, r.WorkflowID, r.UserID, r.Status, r.TriggerSource, r.InputData, r.OutputData, r.NodeResults, r.Error, r.DurationMs,
+		r.WorkflowVersion, r.ReplayOf,
 	)
 	out, err := scanWorkflowRun(row)
 	if err != nil {
@@ -514,4 +622,139 @@ func (s *Workflows) DeleteCredential(ctx context.Context, id, userID string) err
 		return ErrNotFound
 	}
 	return nil
+}
+
+// graphJSONEqual compares two JSON documents semantically (key order and
+// whitespace do not matter).
+func graphJSONEqual(a, b json.RawMessage) bool {
+	var av, bv any
+	if len(a) == 0 {
+		a = json.RawMessage("null")
+	}
+	if len(b) == 0 {
+		b = json.RawMessage("null")
+	}
+	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+		return string(a) == string(b)
+	}
+	return reflect.DeepEqual(av, bv)
+}
+
+func (s *Workflows) versionCap() int {
+	if s.maxVersions > 0 {
+		return s.maxVersions
+	}
+	return 100
+}
+
+// snapshotVersion records w's current graph as version w.Version and prunes
+// history beyond the retention cap. It runs inside the caller's transaction.
+func (s *Workflows) snapshotVersion(ctx context.Context, tx pgx.Tx, w Workflow, note string) error {
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO workflow_versions (workflow_id, version, name, nodes, edges, note)
+		 VALUES ($1, $2, $3, $4, $5, $6)`,
+		w.ID, w.Version, w.Name, w.Nodes, w.Edges, note,
+	); err != nil {
+		return fmt.Errorf("snapshot workflow version: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM workflow_versions WHERE workflow_id = $1 AND version <= $2`,
+		w.ID, w.Version-s.versionCap(),
+	); err != nil {
+		return fmt.Errorf("prune workflow versions: %w", err)
+	}
+	return nil
+}
+
+// ListVersions returns a workflow's version history, newest first. Graph
+// bodies are omitted; fetch one with GetVersion.
+func (s *Workflows) ListVersions(ctx context.Context, workflowID, userID string) ([]WorkflowVersion, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT v.workflow_id::text, v.version, v.name, v.note, v.created_at
+		 FROM workflow_versions v JOIN workflows w ON w.id = v.workflow_id
+		 WHERE v.workflow_id = $1 AND w.user_id = $2
+		 ORDER BY v.version DESC`,
+		workflowID, userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list workflow versions: %w", err)
+	}
+	defer rows.Close()
+	var out []WorkflowVersion
+	for rows.Next() {
+		var v WorkflowVersion
+		if err := rows.Scan(&v.WorkflowID, &v.Version, &v.Name, &v.Note, &v.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan workflow version: %w", err)
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// GetVersion returns one full snapshot, scoped to the owning user.
+func (s *Workflows) GetVersion(ctx context.Context, workflowID, userID string, version int) (WorkflowVersion, error) {
+	var v WorkflowVersion
+	err := s.pool.QueryRow(ctx,
+		`SELECT v.workflow_id::text, v.version, v.name, v.nodes, v.edges, v.note, v.created_at
+		 FROM workflow_versions v JOIN workflows w ON w.id = v.workflow_id
+		 WHERE v.workflow_id = $1 AND w.user_id = $2 AND v.version = $3`,
+		workflowID, userID, version,
+	).Scan(&v.WorkflowID, &v.Version, &v.Name, &v.Nodes, &v.Edges, &v.Note, &v.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return WorkflowVersion{}, ErrNotFound
+	}
+	if err != nil {
+		return WorkflowVersion{}, fmt.Errorf("get workflow version: %w", err)
+	}
+	return v, nil
+}
+
+// Rollback restores a past version's graph as a NEW version (history is
+// append-only, so a rollback can itself be rolled back).
+func (s *Workflows) Rollback(ctx context.Context, workflowID, userID string, version int) (Workflow, error) {
+	v, err := s.GetVersion(ctx, workflowID, userID, version)
+	if err != nil {
+		return Workflow{}, err
+	}
+	return s.Update(ctx, workflowID, userID, WorkflowPatch{
+		Nodes:       &v.Nodes,
+		Edges:       &v.Edges,
+		VersionNote: fmt.Sprintf("rollback to v%d", version),
+	})
+}
+
+// ListScheduled returns every active workflow with a cron trigger, across
+// users (the scheduler is a system actor).
+func (s *Workflows) ListScheduled(ctx context.Context) ([]Workflow, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+workflowColumns+` FROM workflows
+		 WHERE is_active = true AND trigger_type = 'schedule' AND schedule_cron <> ''`)
+	if err != nil {
+		return nil, fmt.Errorf("list scheduled workflows: %w", err)
+	}
+	defer rows.Close()
+	var out []Workflow
+	for rows.Next() {
+		w, err := scanWorkflow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan scheduled workflow: %w", err)
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// ClaimScheduled atomically advances last_scheduled_at from prev to now. It
+// returns true only for the one caller that wins, so several server
+// instances never double-fire the same occurrence.
+func (s *Workflows) ClaimScheduled(ctx context.Context, id string, prev *time.Time, now time.Time) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE workflows SET last_scheduled_at = $3
+		 WHERE id = $1 AND is_active = true AND last_scheduled_at IS NOT DISTINCT FROM $2`,
+		id, prev, now,
+	)
+	if err != nil {
+		return false, fmt.Errorf("claim scheduled workflow: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }

@@ -176,6 +176,19 @@ export interface Workflow {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+  /** Cron (5 fields) for triggerType "schedule"; evaluated in scheduleTimezone. */
+  scheduleCron?: string;
+  scheduleTimezone?: string;
+  nextRunAt?: string | null;
+  /** Current graph version; every graph edit creates a new one. */
+  version?: number;
+}
+
+export interface WorkflowVersion {
+  version: number;
+  name: string;
+  note: string;
+  createdAt: string;
 }
 
 export interface NodeExecutionResult {
@@ -189,6 +202,12 @@ export interface NodeExecutionResult {
   durationMs: number;
   startedAt?: string;
   finishedAt?: string;
+  /** Failed, but the node's onError setting kept the run going. */
+  handled?: boolean;
+  /** Present when retries were used (total attempts). */
+  attempts?: number;
+  /** Loop nodes: how many times the body ran. */
+  iterations?: number;
 }
 
 export interface WorkflowRun {
@@ -203,6 +222,9 @@ export interface WorkflowRun {
   durationMs: number;
   createdAt: string;
   finishedAt?: string | null;
+  workflowVersion?: number;
+  /** Id of the run this one replayed, if any. */
+  replayOf?: string | null;
 }
 
 export interface WorkflowCredential {

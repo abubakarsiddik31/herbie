@@ -54,6 +54,11 @@ export function NodeInspector({
 
   const { data: userTools } = useTools();
 
+  const retryCfg = (config.retry as { maxAttempts?: number; delayMs?: number; backoffFactor?: number } | undefined) ?? {};
+  function updateRetry(key: "maxAttempts" | "delayMs" | "backoffFactor", value: number) {
+    updateConfig("retry", { ...retryCfg, [key]: value });
+  }
+
   function updateConfig(key: string, value: unknown) {
     const next = { ...config, [key]: value };
     setConfig(next);
@@ -348,6 +353,46 @@ export function NodeInspector({
               </div>
             )}
 
+            {node.type === "loop" && (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Items (array expression)</Label>
+                  <Input
+                    value={typeof config.items === "string" ? config.items : ""}
+                    onChange={(e) => updateConfig("items", e.target.value)}
+                    placeholder="{{ $json.items }}"
+                    className="h-8 font-mono text-xs"
+                  />
+                  <p className="text-[10px] text-muted-foreground">
+                    The Body branch runs once per item with <code>{"{{ $json.item }}"}</code> and <code>{"{{ $json.index }}"}</code>. Leave empty and set a count to repeat N times.
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Repeat count</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      value={config.count === undefined ? "" : String(config.count)}
+                      onChange={(e) => updateConfig("count", e.target.value === "" ? undefined : Number(e.target.value))}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Max iterations</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      value={String(config.maxIterations ?? 100)}
+                      onChange={(e) => updateConfig("maxIterations", Number(e.target.value) || 100)}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
             {node.type === "condition" && (
               <div className="space-y-3">
                 <div className="space-y-1.5">
@@ -498,6 +543,63 @@ export function NodeInspector({
                     rows={5}
                     className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs outline-none focus-visible:border-ring"
                   />
+                </div>
+              </div>
+            )}
+
+            {/* Reliability: retries + error handling (every non-trigger step) */}
+            {def.category !== "trigger" && (
+              <div className="space-y-3 rounded-lg border border-border p-3" data-testid="reliability-settings">
+                <p className="font-semibold text-foreground">Retries &amp; errors</p>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Attempts</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={10}
+                      aria-label="Retry attempts"
+                      value={String(retryCfg.maxAttempts ?? 1)}
+                      onChange={(e) => updateRetry("maxAttempts", Math.min(10, Math.max(1, Number(e.target.value) || 1)))}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Delay (ms)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      aria-label="Retry delay ms"
+                      value={String(retryCfg.delayMs ?? 1000)}
+                      onChange={(e) => updateRetry("delayMs", Math.max(0, Number(e.target.value) || 0))}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Backoff ×</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      step={0.5}
+                      aria-label="Retry backoff factor"
+                      value={String(retryCfg.backoffFactor ?? 2)}
+                      onChange={(e) => updateRetry("backoffFactor", Math.max(1, Number(e.target.value) || 1))}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px]">When this step still fails</Label>
+                  <select
+                    aria-label="On error"
+                    value={(config.onError as string) || "fail"}
+                    onChange={(e) => updateConfig("onError", e.target.value)}
+                    className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs outline-none focus-visible:border-ring"
+                  >
+                    <option value="fail">Stop the workflow (default)</option>
+                    <option value="continue">Continue with the error as output</option>
+                    <option value="branch">Follow the “On error” branch</option>
+                  </select>
                 </div>
               </div>
             )}

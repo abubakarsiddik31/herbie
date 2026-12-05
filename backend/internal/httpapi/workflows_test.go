@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,6 +26,7 @@ type fakeWorkflowStore struct {
 	workflows   map[string]storage.Workflow
 	runs        map[string]storage.WorkflowRun
 	credentials map[string]storage.WorkflowCredential
+	versions    map[string][]storage.WorkflowVersion
 }
 
 func newFakeWorkflowStore() *fakeWorkflowStore {
@@ -32,6 +34,7 @@ func newFakeWorkflowStore() *fakeWorkflowStore {
 		workflows:   make(map[string]storage.Workflow),
 		runs:        make(map[string]storage.WorkflowRun),
 		credentials: make(map[string]storage.WorkflowCredential),
+		versions:    make(map[string][]storage.WorkflowVersion),
 	}
 }
 
@@ -41,8 +44,71 @@ func (f *fakeWorkflowStore) Create(_ context.Context, w storage.Workflow) (stora
 	}
 	w.CreatedAt = time.Now()
 	w.UpdatedAt = time.Now()
+	w.Version = 1
 	f.workflows[w.ID] = w
+	f.snapshot(w, "initial")
 	return w, nil
+}
+
+func (f *fakeWorkflowStore) snapshot(w storage.Workflow, note string) {
+	f.versions[w.ID] = append(f.versions[w.ID], storage.WorkflowVersion{
+		WorkflowID: w.ID, Version: w.Version, Name: w.Name, Nodes: w.Nodes, Edges: w.Edges, Note: note, CreatedAt: time.Now(),
+	})
+}
+
+func (f *fakeWorkflowStore) ListVersions(_ context.Context, id, userID string) ([]storage.WorkflowVersion, error) {
+	if w, ok := f.workflows[id]; !ok || w.UserID != userID {
+		return nil, nil
+	}
+	vs := f.versions[id]
+	out := make([]storage.WorkflowVersion, len(vs))
+	for i, v := range vs {
+		out[len(vs)-1-i] = v
+	}
+	return out, nil
+}
+
+func (f *fakeWorkflowStore) GetVersion(_ context.Context, id, userID string, version int) (storage.WorkflowVersion, error) {
+	if w, ok := f.workflows[id]; !ok || w.UserID != userID {
+		return storage.WorkflowVersion{}, storage.ErrNotFound
+	}
+	for _, v := range f.versions[id] {
+		if v.Version == version {
+			return v, nil
+		}
+	}
+	return storage.WorkflowVersion{}, storage.ErrNotFound
+}
+
+func (f *fakeWorkflowStore) Rollback(ctx context.Context, id, userID string, version int) (storage.Workflow, error) {
+	v, err := f.GetVersion(ctx, id, userID, version)
+	if err != nil {
+		return storage.Workflow{}, err
+	}
+	return f.Update(ctx, id, userID, storage.WorkflowPatch{Nodes: &v.Nodes, Edges: &v.Edges, VersionNote: fmt.Sprintf("rollback to v%d", version)})
+}
+
+func (f *fakeWorkflowStore) ListScheduled(context.Context) ([]storage.Workflow, error) {
+	var out []storage.Workflow
+	for _, w := range f.workflows {
+		if w.IsActive && w.TriggerType == "schedule" {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeWorkflowStore) ClaimScheduled(_ context.Context, id string, prev *time.Time, now time.Time) (bool, error) {
+	w, ok := f.workflows[id]
+	if !ok {
+		return false, nil
+	}
+	if (w.LastScheduledAt == nil) != (prev == nil) || (prev != nil && !w.LastScheduledAt.Equal(*prev)) {
+		return false, nil
+	}
+	w.LastScheduledAt = &now
+	f.workflows[id] = w
+	return true, nil
 }
 
 func (f *fakeWorkflowStore) Get(_ context.Context, id, userID string) (storage.Workflow, error) {
@@ -96,11 +162,25 @@ func (f *fakeWorkflowStore) Update(_ context.Context, id, userID string, patch s
 	if patch.IsActive != nil {
 		w.IsActive = *patch.IsActive
 	}
-	if patch.Nodes != nil {
-		w.Nodes = *patch.Nodes
+	changed := false
+	if patch.Nodes != nil && string(w.Nodes) != string(*patch.Nodes) {
+		w.Nodes, changed = *patch.Nodes, true
 	}
-	if patch.Edges != nil {
-		w.Edges = *patch.Edges
+	if patch.Edges != nil && string(w.Edges) != string(*patch.Edges) {
+		w.Edges, changed = *patch.Edges, true
+	}
+	if patch.TriggerType != nil {
+		w.TriggerType = *patch.TriggerType
+	}
+	if patch.ScheduleCron != nil {
+		w.ScheduleCron = *patch.ScheduleCron
+	}
+	if patch.ScheduleTimezone != nil {
+		w.ScheduleTimezone = *patch.ScheduleTimezone
+	}
+	if changed {
+		w.Version++
+		f.snapshot(w, patch.VersionNote)
 	}
 	w.UpdatedAt = time.Now()
 	f.workflows[id] = w
@@ -457,4 +537,15 @@ func TestWorkflowToolApprovalGating(t *testing.T) {
 	if !strings.Contains(res.Text, "deployed") {
 		t.Fatalf("expected deployed in output after approved run, got: %s", res.Text)
 	}
+}
+
+// newWorkflowServerForScheduler returns the concrete *Server (NewServer only
+// exposes an http.Handler) so tests can call scheduler internals directly.
+func newWorkflowServerForScheduler(wfStore *fakeWorkflowStore) *Server {
+	srv, _ := newServer(ServerDeps{
+		Cfg:       config.Config{FrontendOrigin: "http://localhost:5173"},
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Workflows: wfStore,
+	})
+	return srv
 }

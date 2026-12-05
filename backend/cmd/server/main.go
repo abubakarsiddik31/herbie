@@ -277,7 +277,7 @@ func main() {
 		RAG:              ragRunner,
 		Docs:             storage.NewDocuments(pool),
 		Projects:         storage.NewProjects(pool),
-		Workflows:        storage.NewWorkflows(pool),
+		Workflows:        storage.NewWorkflows(pool).WithMaxVersions(cfg.MaxWorkflowVersions),
 		MCPServers:       storage.NewMCPServers(pool),
 		Audits:           storage.NewAudits(pool),
 		Vault:            vaultRing,
@@ -298,6 +298,10 @@ func main() {
 		botSrv.StartBotRunner(ctx)
 		log.Info("bot runner started", "concurrency", cfg.BotRunnerConcurrency,
 			"poll_interval", cfg.BotRunnerPollInterval.String())
+	}
+	if cfg.WorkflowSchedulerEnabled {
+		botSrv.StartWorkflowScheduler(ctx)
+		log.Info("workflow scheduler started", "tick", cfg.WorkflowSchedulerTickInterval.String())
 	}
 
 	select {

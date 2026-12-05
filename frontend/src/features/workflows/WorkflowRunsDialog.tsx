@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { CheckCircle2, Clock, History, Loader2, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, History, Loader2, RotateCcw, XCircle } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -7,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useWorkflowRuns } from "./useWorkflows";
+import { useReplayWorkflowRun, useWorkflowRuns } from "./useWorkflows";
 import { PayloadViewer } from "./PayloadViewer";
 import type { WorkflowRun } from "@/lib/types";
 
@@ -20,6 +22,20 @@ interface WorkflowRunsDialogProps {
 export function WorkflowRunsDialog({ workflowId, open, onOpenChange }: WorkflowRunsDialogProps) {
   const { data: runs, isLoading } = useWorkflowRuns(workflowId);
   const [selectedRun, setSelectedRun] = useState<WorkflowRun | null>(null);
+  const replay = useReplayWorkflowRun();
+
+  function handleReplay(run: WorkflowRun, useRunVersion: boolean) {
+    replay.mutate(
+      { workflowId, runId: run.id, useRunVersion },
+      {
+        onSuccess: ({ run: replayed }) => {
+          setSelectedRun(replayed);
+          toast.success(`Replay ${replayed.status}`);
+        },
+        onError: (err) => toast.error(err instanceof Error ? err.message : "Replay failed"),
+      },
+    );
+  }
 
   // Auto-select latest run if current selection is not available
   const activeRun = selectedRun ?? (runs && runs.length > 0 ? runs[0] : null);
@@ -68,7 +84,10 @@ export function WorkflowRunsDialog({ workflowId, open, onOpenChange }: WorkflowR
                       <span className="text-[10px] font-mono text-muted-foreground">{r.durationMs}ms</span>
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                      <span className="capitalize">via {r.triggerSource}</span>
+                      <span className="capitalize">
+                        via {r.triggerSource}
+                        {r.workflowVersion ? ` · v${r.workflowVersion}` : ""}
+                      </span>
                       <span>{new Date(r.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                     </div>
                   </button>
@@ -91,9 +110,34 @@ export function WorkflowRunsDialog({ workflowId, open, onOpenChange }: WorkflowR
                     <p className="font-semibold text-foreground">Run #{activeRun.id.slice(0, 8)}</p>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
                       Started: {new Date(activeRun.createdAt).toLocaleString()}
+                      {activeRun.workflowVersion ? ` · graph v${activeRun.workflowVersion}` : ""}
+                      {activeRun.replayOf ? ` · replay of #${activeRun.replayOf.slice(0, 8)}` : ""}
                     </p>
                   </div>
-                  <div className="text-right">
+                  <div className="flex flex-col items-end gap-1 text-right">
+                    <div className="flex gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px]"
+                        disabled={replay.isPending}
+                        onClick={() => handleReplay(activeRun, false)}
+                      >
+                        <RotateCcw className="size-3" />
+                        Replay
+                      </Button>
+                      {activeRun.workflowVersion ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 text-[11px]"
+                          disabled={replay.isPending}
+                          onClick={() => handleReplay(activeRun, true)}
+                        >
+                          Replay on v{activeRun.workflowVersion}
+                        </Button>
+                      ) : null}
+                    </div>
                     <span
                       className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold uppercase ${
                         activeRun.status === "success"
@@ -138,13 +182,16 @@ export function WorkflowRunsDialog({ workflowId, open, onOpenChange }: WorkflowR
                           className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2 text-xs"
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            {step.status === "success" ? (
+                            {step.status === "success" || step.handled ? (
                               <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
                             ) : (
                               <XCircle className="size-3.5 shrink-0 text-destructive" />
                             )}
                             <span className="font-medium text-foreground truncate">{step.nodeName || step.nodeId}</span>
                             <span className="text-[10px] text-muted-foreground font-mono truncate">({step.nodeType})</span>
+                            {step.attempts ? <span className="text-[10px] text-amber-600 dark:text-amber-400">{step.attempts} attempts</span> : null}
+                            {step.iterations !== undefined ? <span className="text-[10px] text-cyan-600 dark:text-cyan-400">{step.iterations} iterations</span> : null}
+                            {step.handled ? <span className="text-[10px] text-muted-foreground">(handled)</span> : null}
                           </div>
                           <span className="text-[10px] font-mono text-muted-foreground shrink-0 ml-2">{step.durationMs}ms</span>
                         </div>

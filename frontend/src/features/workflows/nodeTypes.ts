@@ -8,6 +8,7 @@ import {
   Globe,
   MessageSquare,
   Play,
+  Repeat,
   Webhook,
   Wrench,
   type LucideIcon,
@@ -48,6 +49,16 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       path: "",
       secret: "",
     },
+  },
+  {
+    type: "schedule",
+    category: "trigger",
+    label: "Schedule Trigger",
+    description: "Runs on a cron schedule (set the cron in Workflow Settings)",
+    icon: Clock,
+    color: "text-amber-500",
+    bgColor: "bg-amber-500/10 border-amber-500/30",
+    defaultData: {},
   },
   {
     type: "chat_agent",
@@ -195,6 +206,20 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     bgColor: "bg-orange-500/10 border-orange-500/30",
     defaultData: {
       seconds: 2,
+    },
+  },
+
+  {
+    type: "loop",
+    category: "logic",
+    label: "Loop",
+    description: "Run the Body branch once per item, then continue on Done",
+    icon: Repeat,
+    color: "text-cyan-500",
+    bgColor: "bg-cyan-500/10 border-cyan-500/30",
+    defaultData: {
+      items: "{{ $json.items }}",
+      maxIterations: 100,
     },
   },
 

@@ -49,6 +49,9 @@ var DefaultExecutors = map[string]NodeExecutor{
 	"discord":          executeDiscordAction,
 	"webhook_response": executeWebhookResponse,
 	"delay":            executeDelay,
+	"loop":             executeLoop,
+	"schedule":         executeScheduleTrigger,
+	"trigger_schedule": executeScheduleTrigger,
 }
 
 func executeManualTrigger(_ context.Context, node Node, evalCtx *EvalContext, _ *ExecutionEnvironment) (any, string, error) {
@@ -632,4 +635,54 @@ func checkIP(ip net.IP) error {
 		return fmt.Errorf("private or loopback address %s is disallowed", ip)
 	}
 	return nil
+}
+
+// executeScheduleTrigger passes the scheduler's payload through (or stamps the
+// fire time for a manual test run).
+func executeScheduleTrigger(_ context.Context, _ Node, evalCtx *EvalContext, _ *ExecutionEnvironment) (any, string, error) {
+	if m, ok := evalCtx.JSON.(map[string]any); ok && len(m) > 0 {
+		return m, "", nil
+	}
+	return map[string]any{"triggeredAt": time.Now().UTC().Format(time.RFC3339)}, "", nil
+}
+
+// executeLoop resolves the collection to iterate: data.items (an expression
+// or literal array) or data.count (repeat N times). The engine runs the
+// "body" edges once per item and then continues on "done".
+func executeLoop(_ context.Context, node Node, evalCtx *EvalContext, _ *ExecutionEnvironment) (any, string, error) {
+	limit := defaultLoopIterations
+	if n, ok := toFloat(node.Data["maxIterations"]); ok && n >= 1 {
+		limit = int(n)
+	}
+	if limit > maxLoopIterations {
+		limit = maxLoopIterations
+	}
+
+	var items []any
+	if raw, ok := node.Data["items"]; ok && raw != nil {
+		switch v := ResolveAny(raw, evalCtx).(type) {
+		case []any:
+			items = v
+		case nil:
+		default:
+			return nil, "", fmt.Errorf("loop items must resolve to an array, got %T", v)
+		}
+	} else if n, ok := toFloat(ResolveAny(node.Data["count"], evalCtx)); ok {
+		if n < 0 {
+			n = 0
+		}
+		if int(n) > limit {
+			return nil, "", fmt.Errorf("loop count %d exceeds maxIterations %d", int(n), limit)
+		}
+		items = make([]any, int(n))
+		for i := range items {
+			items[i] = i
+		}
+	} else {
+		return nil, "", fmt.Errorf("loop requires items or count")
+	}
+	if len(items) > limit {
+		return nil, "", fmt.Errorf("loop has %d items, exceeds maxIterations %d", len(items), limit)
+	}
+	return map[string]any{"items": items}, "", nil
 }

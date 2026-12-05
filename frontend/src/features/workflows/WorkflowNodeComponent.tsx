@@ -22,13 +22,16 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
   const def = getNodeDefinition(nodeData.type);
   const Icon = def.icon;
   const isCondition = nodeData.type === "condition";
+  const isLoop = nodeData.type === "loop";
+  const hasErrorBranch = nodeData.config?.onError === "branch";
+  const retryAttempts = Number((nodeData.config?.retry as { maxAttempts?: number } | undefined)?.maxAttempts ?? 1);
   const isTrigger = def.category === "trigger";
   const isOutput = def.category === "output";
 
   const result = nodeData.executionResult;
   const isRunning = result?.status === "running";
   const isSuccess = result?.status === "success";
-  const isFailed = result?.status === "failed";
+  const isFailed = result?.status === "failed" && !result.handled;
 
   return (
     <div
@@ -82,8 +85,30 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
         )}
       </div>
 
+      {(retryAttempts > 1 || result?.attempts || result?.iterations) && (
+        <div className="mt-2 flex flex-wrap gap-1 text-[10px] text-muted-foreground">
+          {retryAttempts > 1 && <span className="rounded bg-muted px-1.5 py-0.5">retry ×{retryAttempts}</span>}
+          {result?.attempts && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-600 dark:text-amber-400">{result.attempts} attempts</span>}
+          {result?.iterations !== undefined && <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-cyan-600 dark:text-cyan-400">{result.iterations} iterations</span>}
+        </div>
+      )}
+
+      {/* Loop Handles */}
+      {isLoop && (
+        <div className="mt-3 flex flex-col gap-2 pt-2 border-t border-border/60">
+          <div className="relative flex items-center justify-between text-[10px]">
+            <span className="font-medium text-cyan-600 dark:text-cyan-400">Body (each item)</span>
+            <Handle type="source" position={Position.Right} id="body" className="!top-1.5 size-3 rounded-full border-2 border-background bg-cyan-500" />
+          </div>
+          <div className="relative flex items-center justify-between text-[10px]">
+            <span className="font-medium text-muted-foreground">Done</span>
+            <Handle type="source" position={Position.Right} id="done" className="!top-6 size-3 rounded-full border-2 border-background bg-muted-foreground/60" />
+          </div>
+        </div>
+      )}
+
       {/* Condition Handles */}
-      {isCondition ? (
+      {isLoop ? null : isCondition ? (
         <div className="mt-3 flex flex-col gap-2 pt-2 border-t border-border/60">
           <div className="relative flex items-center justify-between text-[10px]">
             <span className="font-medium text-emerald-600 dark:text-emerald-400">True</span>
@@ -113,6 +138,14 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent({
             className="size-3 rounded-full border-2 border-background bg-muted-foreground/60 transition-colors hover:bg-primary"
           />
         )
+      )}
+
+      {/* Error branch handle: only followed when the step fails */}
+      {hasErrorBranch && !isOutput && (
+        <div className="relative mt-2 flex items-center justify-between border-t border-border/60 pt-2 text-[10px]">
+          <span className="font-medium text-destructive">On error</span>
+          <Handle type="source" position={Position.Right} id="error" className="!bottom-1.5 !top-auto size-3 rounded-full border-2 border-background bg-destructive" />
+        </div>
       )}
     </div>
   );
