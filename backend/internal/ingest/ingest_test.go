@@ -1,0 +1,196 @@
+package ingest
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+)
+
+type fakeQueue struct {
+	next      *storage.Document
+	completed []int
+	failed    []failCall
+}
+
+type failCall struct {
+	attempt int
+	retryAt *time.Time
+	msg     string
+}
+
+func (q *fakeQueue) ClaimNext(context.Context) (*storage.Document, error) {
+	d := q.next
+	q.next = nil
+	return d, nil
+}
+func (q *fakeQueue) CompleteIngest(_ context.Context, _ string, attempt, chunks int) (bool, error) {
+	q.completed = append(q.completed, chunks)
+	return true, nil
+}
+func (q *fakeQueue) FailIngest(_ context.Context, _ string, attempt int, msg string, at *time.Time) (bool, error) {
+	q.failed = append(q.failed, failCall{attempt, at, msg})
+	return true, nil
+}
+func (q *fakeQueue) RecoverProcessing(context.Context, int) (int, int, error) { return 0, 0, nil }
+func (q *fakeQueue) ReapStale(context.Context, time.Duration, int) (int, int, error) {
+	return 0, 0, nil
+}
+
+type fakeIndexer struct {
+	chunks int
+	usage  rag.EmbedUsage
+	err    error
+}
+
+func (f fakeIndexer) IngestStored(context.Context, string, string, string, string, string) (int, rag.EmbedUsage, error) {
+	return f.chunks, f.usage, f.err
+}
+
+func newW(q Queue, idx Indexer, usage UsageFunc) *Worker {
+	return NewWorker(q, idx, usage, Config{MaxAttempts: 3, BackoffBase: time.Minute}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func TestWorkerSuccess(t *testing.T) {
+	q := &fakeQueue{next: &storage.Document{ID: "d", Attempts: 1}}
+	var billed int
+	w := newW(q, fakeIndexer{chunks: 3, usage: rag.EmbedUsage{InputTokens: 9}}, func(_ context.Context, _ storage.Document, u rag.EmbedUsage) { billed = u.InputTokens })
+	if ok, _ := w.ProcessOne(context.Background()); !ok {
+		t.Fatal("expected a claim")
+	}
+	if len(q.completed) != 1 || q.completed[0] != 3 || billed != 9 {
+		t.Fatalf("completed=%v billed=%d", q.completed, billed)
+	}
+	if ok, _ := w.ProcessOne(context.Background()); ok {
+		t.Fatal("empty queue must report no claim")
+	}
+}
+
+func TestWorkerTransientFailureRetriesWithBackoff(t *testing.T) {
+	q := &fakeQueue{next: &storage.Document{ID: "d", Attempts: 2}}
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	w := newW(q, fakeIndexer{err: errors.New("embed: 503")}, nil)
+	w.now = func() time.Time { return now }
+	_, _ = w.ProcessOne(context.Background())
+	if len(q.failed) != 1 || q.failed[0].retryAt == nil {
+		t.Fatalf("want a retry, got %+v", q.failed)
+	}
+	if got := q.failed[0].retryAt.Sub(now); got != 2*time.Minute {
+		t.Fatalf("attempt 2 backoff = %v, want 2m", got)
+	}
+}
+
+func TestWorkerFailsWhenAttemptsExhausted(t *testing.T) {
+	q := &fakeQueue{next: &storage.Document{ID: "d", Attempts: 3}}
+	_, _ = newW(q, fakeIndexer{err: errors.New("embed: 503")}, nil).ProcessOne(context.Background())
+	if len(q.failed) != 1 || q.failed[0].retryAt != nil {
+		t.Fatalf("want a final failure, got %+v", q.failed)
+	}
+}
+
+func TestWorkerPermanentErrorSkipsRetries(t *testing.T) {
+	q := &fakeQueue{next: &storage.Document{ID: "d", Attempts: 1}}
+	err := &rag.PermanentError{Err: errors.New("no text extracted")}
+	_, _ = newW(q, fakeIndexer{err: err}, nil).ProcessOne(context.Background())
+	if len(q.failed) != 1 || q.failed[0].retryAt != nil {
+		t.Fatalf("permanent error must fail immediately, got %+v", q.failed)
+	}
+}
+
+func TestBackoffCaps(t *testing.T) {
+	if Backoff(30*time.Second, 1) != 30*time.Second || Backoff(30*time.Second, 3) != 2*time.Minute {
+		t.Fatal("backoff doubles per attempt")
+	}
+	if Backoff(30*time.Second, 40) != time.Hour {
+		t.Fatal("backoff must cap at an hour")
+	}
+}
+
+// --- sweeper ---
+
+type sweepDocs struct {
+	have map[string]struct{}
+	refs []storage.DocObjectRef
+}
+
+func (s sweepDocs) ExistingIDs(_ context.Context, ids []string) (map[string]struct{}, error) {
+	out := map[string]struct{}{}
+	for _, id := range ids {
+		if _, ok := s.have[id]; ok {
+			out[id] = struct{}{}
+		}
+	}
+	return out, nil
+}
+func (s sweepDocs) ListReadyObjectRefs(context.Context) ([]storage.DocObjectRef, error) {
+	return s.refs, nil
+}
+
+type sweepVectors struct{ ids, deleted []string }
+
+func (s *sweepVectors) ListDocumentIDs(context.Context) ([]string, error) { return s.ids, nil }
+func (s *sweepVectors) DeleteDocument(_ context.Context, id string) error {
+	s.deleted = append(s.deleted, id)
+	return nil
+}
+
+type sweepObjects struct {
+	objs    []storage.ObjectInfo
+	deleted []string
+}
+
+func (s *sweepObjects) List(context.Context, string) ([]storage.ObjectInfo, error) {
+	return s.objs, nil
+}
+func (s *sweepObjects) Delete(_ context.Context, k string) error {
+	s.deleted = append(s.deleted, k)
+	return nil
+}
+
+func TestSweepRemovesOrphansOnly(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	old, fresh := now.Add(-48*time.Hour), now.Add(-time.Minute)
+	docs := sweepDocs{
+		have: map[string]struct{}{"live": {}},
+		refs: []storage.DocObjectRef{{ID: "live", ObjectKey: "u/documents/live/gone.txt"}},
+	}
+	vs := &sweepVectors{ids: []string{"live", "ghost"}}
+	os := &sweepObjects{objs: []storage.ObjectInfo{
+		{Key: "u/documents/live/a.txt", LastModified: old},
+		{Key: "u/documents/live/parsed.md", LastModified: old},
+		{Key: "u/documents/dead/a.txt", LastModified: old},
+		{Key: "u/projects/p1/dead2/a.txt", LastModified: old},
+		{Key: "u/documents/new/a.txt", LastModified: fresh}, // upload in flight: inside grace
+		{Key: "unrelated.txt", LastModified: old},           // not a document key
+	}}
+	sw := &Sweeper{Docs: docs, Vectors: vs, Objects: os, Grace: time.Hour, Now: func() time.Time { return now }, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	res, err := sw.Sweep(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OrphanVectors != 1 || len(vs.deleted) != 1 || vs.deleted[0] != "ghost" {
+		t.Fatalf("vectors: %+v %v", res, vs.deleted)
+	}
+	if res.OrphanObjects != 2 || len(os.deleted) != 2 {
+		t.Fatalf("objects: %+v %v", res, os.deleted)
+	}
+	if res.MissingObjects != 1 {
+		t.Fatalf("missing: %+v", res)
+	}
+}
+
+func TestDocIDFromKey(t *testing.T) {
+	for key, want := range map[string]string{"u/documents/d1/f.txt": "d1", "u/projects/p/d2/f.txt": "d2"} {
+		if got, ok := DocIDFromKey(key); !ok || got != want {
+			t.Fatalf("%s: %q %v", key, got, ok)
+		}
+	}
+	if _, ok := DocIDFromKey("x.txt"); ok {
+		t.Fatal("non-document key")
+	}
+}

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
+	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
@@ -18,8 +20,18 @@ import (
 // MinIO; handler tests use fakes.
 type ObjectStore interface {
 	Put(ctx context.Context, key, contentType string, r io.Reader, size int64) error
+	// Get opens an object; a missing key wraps rag.ErrObjectNotFound.
 	Get(ctx context.Context, key string) (io.ReadSeekCloser, error)
 	Delete(ctx context.Context, key string) error
+	// List returns every object whose key starts with prefix.
+	List(ctx context.Context, prefix string) ([]ObjectInfo, error)
+}
+
+// ObjectInfo is one listed object.
+type ObjectInfo struct {
+	Key          string
+	LastModified time.Time
+	Size         int64
 }
 
 // MinIOStore is the S3-backed ObjectStore for the documents bucket.
@@ -83,7 +95,27 @@ func (s *MinIOStore) Get(ctx context.Context, key string) (io.ReadSeekCloser, er
 	if err != nil {
 		return nil, fmt.Errorf("get object %s: %w", key, err)
 	}
+	// GetObject is lazy: Stat surfaces a missing key now rather than on the
+	// first read, so callers can tell "gone" from "unreadable".
+	if _, err := obj.Stat(); err != nil {
+		_ = obj.Close()
+		if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+			return nil, fmt.Errorf("get object %s: %w", key, rag.ErrObjectNotFound)
+		}
+		return nil, fmt.Errorf("get object %s: %w", key, err)
+	}
 	return obj, nil
+}
+
+func (s *MinIOStore) List(ctx context.Context, prefix string) ([]ObjectInfo, error) {
+	var out []ObjectInfo
+	for obj := range s.client.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+		if obj.Err != nil {
+			return nil, fmt.Errorf("list objects %q: %w", prefix, obj.Err)
+		}
+		out = append(out, ObjectInfo{Key: obj.Key, LastModified: obj.LastModified, Size: obj.Size})
+	}
+	return out, nil
 }
 
 func (s *MinIOStore) Delete(ctx context.Context, key string) error {

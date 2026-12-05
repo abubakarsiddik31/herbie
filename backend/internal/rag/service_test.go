@@ -1,6 +1,7 @@
 package rag
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -78,12 +79,24 @@ func (f *fakeVS) ExpandRange(_ context.Context, _, docID string, lo, hi int) ([]
 type fakeObjects struct {
 	puts    []string
 	deletes []string
+	data    map[string][]byte
 }
 
 func (f *fakeObjects) Put(_ context.Context, key, _ string, _ io.Reader, _ int64) error {
 	f.puts = append(f.puts, key)
 	return nil
 }
+
+func (f *fakeObjects) Get(_ context.Context, key string) (io.ReadSeekCloser, error) {
+	if b, ok := f.data[key]; ok {
+		return nopCloser{bytes.NewReader(b)}, nil
+	}
+	return nil, fmt.Errorf("get %s: %w", key, ErrObjectNotFound)
+}
+
+type nopCloser struct{ *bytes.Reader }
+
+func (nopCloser) Close() error { return nil }
 
 func (f *fakeObjects) Delete(_ context.Context, key string) error {
 	f.deletes = append(f.deletes, key)
@@ -110,7 +123,7 @@ func manyVectors(dims, n int) [][]float32 {
 	return out
 }
 
-func newTestService(vs VectorStore, objects ObjectUploader) *Service {
+func newTestService(vs VectorStore, objects ObjectStore) *Service {
 	return NewService(embedderWith(stubEmbedder{4}, 0), vs, objects)
 }
 
@@ -394,5 +407,37 @@ func TestObjectKey(t *testing.T) {
 	}
 	if parsedDoc := ParsedObjectKey(docKey); parsedDoc != "u1/documents/d1/parsed.md" {
 		t.Fatalf("unexpected parsed doc key: %q", parsedDoc)
+	}
+}
+
+// --- stored ingestion (queue path) ---
+
+func TestIngestStoredReadsOriginal(t *testing.T) {
+	vs := &fakeVS{}
+	objs := &fakeObjects{data: map[string][]byte{"u1/documents/d1/a.md": []byte("# Hi\n\nsome text here")}}
+	n, _, err := newTestService(vs, objs).IngestStored(context.Background(), "u1/documents/d1/a.md", "u1", "d1", "a.md", "text/markdown")
+	if err != nil || n == 0 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if len(vs.upserts) != 1 {
+		t.Fatalf("upserts: %d", len(vs.upserts))
+	}
+}
+
+func TestIngestStoredMissingOriginalIsPermanent(t *testing.T) {
+	_, _, err := newTestService(&fakeVS{}, &fakeObjects{}).IngestStored(context.Background(), "gone", "u1", "d1", "a.md", "text/markdown")
+	if err == nil || !IsPermanent(err) {
+		t.Fatalf("want permanent error, got %v", err)
+	}
+}
+
+func TestIngestStoredErrorClasses(t *testing.T) {
+	objs := &fakeObjects{data: map[string][]byte{"k": []byte("   \n")}}
+	_, _, err := newTestService(&fakeVS{}, objs).IngestStored(context.Background(), "k", "u1", "d1", "a.md", "text/markdown")
+	if err == nil || !IsPermanent(err) {
+		t.Fatalf("empty extraction must be permanent, got %v", err)
+	}
+	if IsPermanent(fmt.Errorf("embed chunks: %w", context.DeadlineExceeded)) {
+		t.Fatal("provider errors must stay retryable")
 	}
 }
