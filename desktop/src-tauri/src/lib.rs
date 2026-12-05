@@ -2,10 +2,15 @@
 //! server. See `docs/adr/desktop-0001-architecture.md` and `desktop/GUIDE.md`.
 
 mod commands;
+mod connectivity;
 mod keychain;
 mod menu;
+mod notify;
+mod shortcut;
 mod state;
+mod tray;
 mod updater;
+mod window_state;
 
 use herbie_desktop_core::{
     config,
@@ -17,7 +22,7 @@ use state::AppState;
 use std::time::Duration;
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
-    AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, CloseRequestApi, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use url::Url;
 
@@ -45,6 +50,40 @@ pub(crate) fn go_to_connect_page<R: Runtime>(app: &AppHandle<R>, prefill: Option
     let _ = window.set_focus();
 }
 
+/// Tray/shortcut: reveal and focus the window.
+pub(crate) fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let visible = window.is_visible().unwrap_or(false);
+    if visible {
+        let _ = window.hide();
+    } else {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Tray: show the window and open the web app's new-chat view. Without a
+/// server configured this lands on the connect page instead.
+pub(crate) fn open_new_chat<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    let target = app
+        .try_state::<AppState>()
+        .and_then(|s| s.config().server())
+        .and_then(|server| server.join_path("/chat").ok());
+    match target {
+        Some(url) => connectivity::goto_server_or_offline(app, &window, url),
+        None => go_to_connect_page(app, None),
+    }
+}
+
 fn open_in_browser(url: &Url) {
     if is_openable_externally(url) {
         if let Err(e) = tauri_plugin_opener::open_url(url.as_str(), None::<&str>) {
@@ -63,9 +102,9 @@ fn handle_deep_link<R: Runtime>(app: &AppHandle<R>, raw: &str) {
                 .and_then(|server| server.join_path(&path).ok());
             match (app.get_webview_window("main"), target) {
                 (Some(window), Some(url)) => {
-                    let _ = navigate(&window, url);
                     let _ = window.show();
                     let _ = window.set_focus();
+                    connectivity::goto_server_or_offline(app, &window, url);
                 }
                 _ => go_to_connect_page(app, None),
             }
@@ -75,6 +114,11 @@ fn handle_deep_link<R: Runtime>(app: &AppHandle<R>, raw: &str) {
     }
 }
 
+/// Local page path that must NOT auto-continue (the offline screen).
+fn is_connect_page(url: &Url) -> bool {
+    matches!(url.path(), "/" | "/index.html")
+}
+
 fn build_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let nav_app = app.clone();
     let load_app = app.clone();
@@ -82,6 +126,10 @@ fn build_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWin
         .title("Herbie")
         .inner_size(1280.0, 840.0)
         .min_inner_size(900.0, 600.0)
+        // Created hidden: the persisted geometry is validated (off-screen
+        // guard) and applied before the window is shown.
+        .visible(false)
+        .initialization_script(notify::NOTIFICATION_SHIM)
         .on_navigation(move |url| {
             let policy = nav_app
                 .try_state::<AppState>()
@@ -109,23 +157,47 @@ fn build_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWin
             if payload.event() != PageLoadEvent::Finished {
                 return;
             }
-            // Auto-continue to the configured server from the connect page,
-            // unless the user explicitly asked to change it.
             let url = payload.url();
-            let is_connect_page = herbie_desktop_core::nav::is_local_app_url(url);
+            if !herbie_desktop_core::nav::is_local_app_url(url) || !is_connect_page(url) {
+                return;
+            }
+            // Auto-continue to the configured server from the connect page,
+            // unless the user explicitly asked to change it or the smoke test
+            // must stay on the bundled page.
             let wants_change = url.query_pairs().any(|(k, _)| k == "change");
-            if !is_connect_page || wants_change || std::env::var_os(SMOKE_ENV).is_some() {
+            if wants_change || std::env::var_os(SMOKE_ENV).is_some() {
                 return;
             }
             if let Some(server) = load_app
                 .try_state::<AppState>()
                 .and_then(|s| s.config().server())
             {
-                let _ = navigate(&window, server.url().clone());
+                // Probe first: an unreachable server gets the offline screen,
+                // not a blank webview error page.
+                connectivity::goto_server_or_offline(&load_app, &window, server.url().clone());
             }
         })
         .build()?;
     Ok(window)
+}
+
+/// Window close: honour the close-to-tray setting (hide instead of exit),
+/// otherwise persist the geometry and close for real.
+fn close_requested<R: Runtime>(app: &AppHandle<R>, api: CloseRequestApi) {
+    let close_to_tray = app
+        .try_state::<AppState>()
+        .map(|s| s.config().close_to_tray)
+        .unwrap_or(false);
+    if close_to_tray {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.hide();
+        }
+        api.prevent_close();
+    } else {
+        if let Err(e) = window_state::save_current(app) {
+            log::warn!("window state not saved: {e}");
+        }
+    }
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -147,6 +219,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(state) = app.try_state::<AppState>() {
         state.set_local_url(window.url()?);
     }
+    window_state::restore(&window);
+
+    // Native notifications: click handler must exist before the first
+    // notification is shown.
+    notify::init(app.handle())?;
+    // The configured server origin may raise notifications through the shim.
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(server) = state.config().server() {
+            notify::grant_server_ipc(app.handle(), &server);
+        }
+    }
+
+    shortcut::register(app.handle());
+    tray::build(app.handle());
 
     // Deep links: warm start (events) and cold start (launch URL).
     let handle = app.handle().clone();
@@ -195,7 +281,7 @@ pub fn run() {
         .max_file_size(1_000_000)
         .build();
 
-    let result = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // single-instance must be registered first.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // Deep-link URLs in argv are forwarded to the deep-link plugin by
@@ -209,6 +295,8 @@ pub fn run() {
         .plugin(log_plugin)
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -216,16 +304,42 @@ pub fn run() {
             commands::get_server_url,
             commands::set_server_url,
             commands::clear_server_url,
+            commands::retry_connection,
+            commands::notify,
             commands::secret_set,
             commands::secret_delete,
             commands::secret_exists,
         ])
         .on_menu_event(menu::on_event)
-        .setup(setup)
-        .run(tauri::generate_context!());
+        .setup(setup);
 
-    if let Err(e) = result {
-        eprintln!("herbie desktop failed to start: {e}");
-        std::process::exit(1);
-    }
+    let app = match builder.build(tauri::generate_context!()) {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("herbie desktop failed to start: {e}");
+            std::process::exit(1);
+        }
+    };
+    // `App::run` does not return: the event loop owns the thread until exit,
+    // so there is no Result to handle here. Startup failures above exit(1).
+    app.run(|app, event| {
+        match event {
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } => {
+                if label == "main" {
+                    close_requested(app, api);
+                }
+            }
+            // Covers tray Quit and any other exit path.
+            tauri::RunEvent::ExitRequested { .. } => {
+                if let Err(e) = window_state::save_current(app) {
+                    log::warn!("window state not saved on exit: {e}");
+                }
+            }
+            _ => {}
+        }
+    });
 }

@@ -10,6 +10,8 @@ const COMMANDS: &[&str] = &[
     "get_server_url",
     "set_server_url",
     "clear_server_url",
+    "retry_connection",
+    "notify",
     "secret_set",
     "secret_delete",
     "secret_exists",

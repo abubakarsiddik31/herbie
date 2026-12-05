@@ -88,6 +88,8 @@ change and needs its own ADR.
   `remote` block, so the Herbie-served SPA cannot call any Rust command. Native
   features reach the user through the menu and deep links (Rust-initiated), not
   through a JS bridge exposed to remote content.
+  **One exception** (see "Native shell integration" below): `notify`, granted
+  at runtime to exactly the configured server origin.
 - **IPC allowlist.** `build.rs` lists the app commands; only listed commands
   exist as `allow-*` permissions; the capability grants exactly those. Each
   command re-checks that the caller is the main window on the local origin.
@@ -109,6 +111,61 @@ change and needs its own ADR.
   untrusted: paths use a strict charset, `connect` only pre-fills the form (the
   user confirms), and nothing can reach IPC.
 
+### Native shell integration
+
+Added on top of (a); none of it changes the server:
+
+- **Tray icon** (Show/Hide, New Chat, Quit) and **close to tray**
+  (`Config::close_to_tray`, default off): with the setting on, closing hides
+  the window; Quit is the only exit. Tray creation is best-effort: a desktop
+  without a tray must not break startup.
+- **Window state** (size/position/maximized) lives in `Config` as physical
+  pixels and is re-validated on every restore against the monitors the window
+  currently sees (`herbie-desktop-core::window_state`): a rectangle for a
+  monitor that has gone away, or a hand-edited file, is ignored in favour of
+  the defaults. The window is created hidden and shown only after validation.
+- **Native notification bridge.** The SPA surfaces server events (bot run
+  finished/failed, deep research done) through the standard web
+  `Notification` API. Tauri's WebKitGTK/WKWebView webviews have no
+  Notifications implementation, so the shell injects one at webview creation
+  (`notify::NOTIFICATION_SHIM`, Rust-initiated, applies to local and server
+  pages): while the page is focused it does nothing; while unfocused it calls
+  the allowlisted `notify` command, which validates the request in
+  `herbie-desktop-core::notify` (bounded, control-character-free text; optional
+  click-target path under the deep-link charset), re-checks focus, applies a
+  sliding-window rate limit, and shows a native notification via
+  `tauri-plugin-notification` used **from Rust only** (the webview gets no
+  notification permission). Clicking focuses the window and navigates to the
+  path on the configured server, re-validated against the *current* config at
+  click time.
+  **ACL exception:** granting `allow-notify` to the server origin needs the
+  tauri `dynamic-acl` feature. `notify::grant_server_ipc` adds exactly one
+  runtime capability — window `main`, `local: false`, remote scope =
+  the validated server origin pattern, permission `allow-notify`. It is added
+  when a server URL is configured. A stale entry for a previously-configured
+  origin keeps the ability to *ask for a notification* until restart, but the
+  command's own guard re-checks the caller's origin against the live config,
+  so it is rejected there. Every other command stays local-only; the static
+  capability files still have no `remote` block and the security lint pins
+  this exception to one file, one command, one window.
+  *Known limitation:* on Windows the webview IPC rides `http://ipc.localhost`,
+  so the server's own CSP would have to allow it for the shim's `invoke` to
+  pass; Linux/macOS deliver IPC through script message handlers unaffected by
+  page CSP. The shim fails closed (silently) when the call is denied.
+- **Global shortcut** (`Config::global_shortcut`, default
+  `CommandOrControl+Shift+Space`): shows/focuses the window and replays the
+  web app's own documented `/` shortcut to focus the composer (a synthetic
+  keydown via Rust-side `eval`; no frontend changes). Registration failures
+  (combination taken by another app, headless desktop) are logged and surfaced
+  once as a notification; the app runs without the shortcut.
+- **Unreachable-server screen.** Before the shell navigates to the server
+  (startup auto-continue, saving a URL, deep links, tray New Chat) it probes
+  `GET /healthz` with a short timeout; *any* HTTP answer counts as reachable.
+  On failure the window shows the bundled `offline.html` (Retry via the
+  allowlisted `retry_connection` command, Change server) instead of a blank
+  webview error page. The probe never inspects responses and never touches the
+  session.
+
 ### Known limitations of (a)
 
 - Requires network access to a Herbie server (that is the product model today).
@@ -116,6 +173,12 @@ change and needs its own ADR.
   add the host to `trusted_hosts` in `config.json` (documented in GUIDE.md).
 - The webview keeps the session cookie in the platform webview data dir; there
   is no cross-device or keychain-level session protection beyond that.
+- The notification bridge depends on the SPA actually calling the web
+  `Notification` API while unfocused; until then it is dormant infrastructure.
+- Notification click-to-navigate works where the desktop notification server
+  reports activations (Linux GNOME/KDE, Windows toasts on screen, macOS user
+  notifications); where activations are not reported, clicking simply does
+  nothing.
 
 ## Extension point: (b) bundled sidecar
 

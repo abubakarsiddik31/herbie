@@ -3,6 +3,7 @@
 use herbie_desktop_core::{
     config::{self, Config},
     nav::NavPolicy,
+    notify::RateLimiter,
     secrets::SecretStore,
     AppError,
 };
@@ -18,6 +19,11 @@ pub struct AppState {
     /// URL of the bundled connect page (`tauri://localhost/...`); set once the
     /// main window exists. Used to navigate "back" to it.
     local_url: OnceLock<Url>,
+    /// Last server URL the shell tried to open (base or deep-linked path);
+    /// the offline screen's Retry returns here.
+    pending_url: Mutex<Option<Url>>,
+    /// Bounds how often the page may raise native notifications.
+    notify_limiter: Mutex<RateLimiter>,
     pub secrets: Box<dyn SecretStore>,
 }
 
@@ -27,6 +33,8 @@ impl AppState {
             config_path,
             config: Mutex::new(config),
             local_url: OnceLock::new(),
+            pending_url: Mutex::new(None),
+            notify_limiter: Mutex::new(RateLimiter::default()),
             secrets,
         }
     }
@@ -74,5 +82,39 @@ impl AppState {
             }
         }
         Some(url)
+    }
+
+    /// Bundled offline screen (`offline.html`) showing the server host.
+    pub fn offline_page(&self) -> Option<Url> {
+        let mut url = self.local_url.get()?.clone();
+        url.set_path("offline.html");
+        url.set_query(None);
+        let host = self
+            .config()
+            .server()
+            .and_then(|s| s.url().host_str().map(str::to_owned));
+        if let Some(host) = host {
+            url.query_pairs_mut().append_pair("server", &host);
+        }
+        Some(url)
+    }
+
+    pub fn set_pending_url(&self, url: Url) {
+        *self.pending_url.lock().unwrap_or_else(|e| e.into_inner()) = Some(url);
+    }
+
+    pub fn pending_url(&self) -> Option<Url> {
+        self.pending_url
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Reserve a native-notification slot under the rate limit.
+    pub fn notify_permit(&self) -> bool {
+        self.notify_limiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_acquire(std::time::Instant::now())
     }
 }

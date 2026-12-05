@@ -7,7 +7,8 @@ h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
 label { display: block; font-weight: 600; margin: 1rem 0 .25rem; }
 input { box-sizing: border-box; width: 100%; padding: .6rem .7rem; font: inherit; border: 1px solid GrayText; border-radius: .4rem; background: Field; color: FieldText; }
 input:focus-visible, button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
-button { margin-top: 1rem; padding: .6rem 1.1rem; font: inherit; font-weight: 600; border: 0; border-radius: .4rem; background: ButtonText; color: ButtonFace; cursor: pointer; }
+button { margin-top: 1rem; margin-right: .5rem; padding: .6rem 1.1rem; font: inherit; font-weight: 600; border: 0; border-radius: .4rem; background: ButtonText; color: ButtonFace; cursor: pointer; }
+button.secondary { background: transparent; color: ButtonText; border: 1px solid GrayText; }
 button[disabled] { opacity: .6; cursor: progress; }
 .error { color: #b00020; margin: .5rem 0 0; }
 @media (prefers-color-scheme: dark) { .error { color: #ff8a80; } }

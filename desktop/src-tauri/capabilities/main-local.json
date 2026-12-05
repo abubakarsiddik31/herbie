@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-local",
-  "description": "Least-privilege permissions for the bundled connect page in the main window. No `remote` block: pages served by the Herbie server (a remote origin) get NO IPC. No core:*, fs, shell, http or updater permissions: those plugins are used from Rust only.",
+  "description": "Least-privilege permissions for the bundled connect page in the main window. No `remote` block: pages served by the Herbie server (a remote origin) get NO IPC here. The only remote grant is `allow-notify`, added at runtime in src-tauri/src/notify.rs and scoped to exactly the configured server origin (see ADR desktop-0001). No core:*, fs, shell, http or updater permissions: those plugins are used from Rust only.",
   "local": true,
   "windows": ["main"],
   "permissions": [
@@ -10,6 +10,8 @@
     "allow-get-server-url",
     "allow-set-server-url",
     "allow-clear-server-url",
+    "allow-retry-connection",
+    "allow-notify",
     "allow-secret-set",
     "allow-secret-delete",
     "allow-secret-exists"

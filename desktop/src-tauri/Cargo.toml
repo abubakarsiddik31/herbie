@@ -16,13 +16,18 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 herbie-desktop-core = { path = "../crates/herbie-desktop-core" }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon", "image-png", "dynamic-acl"] }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-log = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+# Server reachability probe (same reqwest/rustls stack the updater uses).
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 serde.workspace = true
 serde_json.workspace = true

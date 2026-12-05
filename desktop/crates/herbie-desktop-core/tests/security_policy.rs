@@ -106,6 +106,7 @@ fn permissions_are_least_privilege() {
     let banned_prefixes = [
         "fs:", "shell:", "http:", "process:", "updater:", "opener:", "os:",
     ];
+    let commands: BTreeSet<String> = idents_in(&read("build.rs"), "COMMANDS: &[&str] = &[", "];");
     for cap in capabilities() {
         for p in cap["permissions"].as_array().unwrap() {
             let id = p.as_str().or_else(|| p["identifier"].as_str()).unwrap();
@@ -122,27 +123,101 @@ fn permissions_are_least_privilege() {
                 !id.starts_with("core:"),
                 "no core:* for the baseline ({id}); justify in an ADR"
             );
+            // Every grant is a plain app command permission (`allow-<cmd>`)
+            // that exists in the build.rs allowlist — no plugin or scoped
+            // permission objects slip in.
+            let Some(name) = id.strip_prefix("allow-") else {
+                panic!("capability grants only allow-<command> permissions, got {id}");
+            };
+            let snake = name.replace('-', "_");
+            assert!(
+                commands.contains(&snake),
+                "permission {id} must map to a command in build.rs COMMANDS"
+            );
         }
     }
+}
+
+/// The single deliberate exception to "remote pages get no IPC": the
+/// notification bridge. It must stay one command, one window, one origin —
+/// the user-configured server — added at runtime, never widened here.
+#[test]
+fn runtime_notification_scope_is_minimal() {
+    let notify_src = read("src/notify.rs");
+    assert_eq!(
+        notify_src.matches("CapabilityBuilder::new(").count(),
+        1,
+        "only one runtime capability may ever be created"
+    );
+    for expected in [
+        // The scope is named, window-pinned and grants exactly one command.
+        "const RUNTIME_CAPABILITY_ID: &str = \"runtime-server-notify\";",
+        "const RUNTIME_PERMISSION: &str = \"allow-notify\";",
+        "CapabilityBuilder::new(RUNTIME_CAPABILITY_ID)",
+        ".local(false)",
+        ".window(\"main\")",
+        ".permission(RUNTIME_PERMISSION)",
+    ] {
+        assert!(
+            notify_src.contains(expected),
+            "runtime capability must contain {expected}"
+        );
+    }
+    assert!(
+        notify_src.contains(".remote(pattern.clone())"),
+        "the scope must be the validated server-origin pattern, not a literal"
+    );
+    // add_capability must not be called anywhere else.
+    for entry in fs::read_dir(tauri_dir().join("src")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if name == "notify.rs" {
+            continue;
+        }
+        let src = fs::read_to_string(&path).unwrap();
+        assert!(
+            !src.contains("add_capability"),
+            "{name} must not add capabilities"
+        );
+    }
+    // The exception is explicit: the dynamic-acl feature is declared, and the
+    // static capability file still carries no `remote` block.
+    assert!(
+        read("Cargo.toml").contains("\"dynamic-acl\""),
+        "runtime capabilities require the tauri dynamic-acl feature"
+    );
+    for cap in capabilities() {
+        assert!(
+            cap.get("remote").is_none(),
+            "no static remote capability: {}",
+            cap["identifier"]
+        );
+    }
+}
+
+/// Pull the identifiers between two markers (used for build.rs COMMANDS and
+/// the `generate_handler!` list).
+fn idents_in(src: &str, start: &str, end: &str) -> BTreeSet<String> {
+    let from = src.find(start).unwrap_or_else(|| panic!("missing {start}"));
+    let rest = &src[from + start.len()..];
+    let body = &rest[..rest.find(end).unwrap()];
+    body.split(',')
+        .map(|s| {
+            s.trim()
+                .trim_matches('"')
+                .trim_start_matches("commands::")
+                .to_owned()
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// build.rs COMMANDS == generate_handler! list == capability `allow-*` ids.
 #[test]
 fn ipc_allowlist_is_consistent() {
-    fn idents_in(src: &str, start: &str, end: &str) -> BTreeSet<String> {
-        let from = src.find(start).unwrap_or_else(|| panic!("missing {start}"));
-        let rest = &src[from + start.len()..];
-        let body = &rest[..rest.find(end).unwrap()];
-        body.split(',')
-            .map(|s| {
-                s.trim()
-                    .trim_matches('"')
-                    .trim_start_matches("commands::")
-                    .to_owned()
-            })
-            .filter(|s| !s.is_empty())
-            .collect()
-    }
     let build_rs: BTreeSet<String> = idents_in(&read("build.rs"), "COMMANDS: &[&str] = &[", "];");
     let handler: BTreeSet<String> = idents_in(&read("src/lib.rs"), "generate_handler![", "])");
     let granted: BTreeSet<String> = capabilities()
@@ -167,9 +242,11 @@ fn every_command_calls_guard_first() {
     assert!(!fns.is_empty());
     for f in fns {
         let name = f.split("fn ").nth(1).unwrap().split('(').next().unwrap();
+        let guarded = f.contains("guard(&window)?;")
+            || f.contains("guard_allow_server_origin(&window, &state)?;");
         assert!(
-            f.contains("guard(&window)?;"),
-            "command {name} must call guard()"
+            guarded,
+            "command {name} must call guard() or guard_allow_server_origin() first"
         );
     }
 }

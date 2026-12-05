@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Can’t reach Herbie</title>
+    <link rel="stylesheet" href="connect.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Can’t reach Herbie</h1>
+      <p class="lead">
+        Herbie could not connect to
+        <strong id="server-host">your server</strong>.
+        Check your network or the server itself, then try again.
+      </p>
+      <p id="error" class="error" role="alert" hidden></p>
+      <button id="retry" type="button">Try again</button>
+      <button id="change" type="button" class="secondary">Change server</button>
+      <p class="hint">This screen appears when the server is unreachable. Nothing was lost.</p>
+      <p id="version" class="version"></p>
+    </main>
+    <script src="offline.js"></script>
+  </body>
+</html>

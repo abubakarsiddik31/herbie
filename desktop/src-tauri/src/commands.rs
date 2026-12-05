@@ -1,13 +1,16 @@
 //! IPC commands. Every command:
 //! 1. is listed in `build.rs`, `lib.rs` and `capabilities/main-local.json`;
-//! 2. calls [`guard`] first (defense in depth on top of the ACL);
+//! 2. calls a guard first (defense in depth on top of the ACL);
 //! 3. validates its input via `herbie-desktop-core` and returns `AppError`.
 //!
 //! See GUIDE.md "How to add an IPC command".
 
-use crate::{navigate, state::AppState};
+// Aliased: the `notify` command function below shares its name with the module.
+use crate::notify as notifications;
+use crate::{connectivity, state::AppState};
 use herbie_desktop_core::{
     nav::is_local_app_url,
+    notify::NotificationRequest,
     secrets::{SecretError, SecretKey},
     server_url::ServerUrl,
     AppError,
@@ -26,6 +29,31 @@ fn guard(window: &WebviewWindow) -> Result<(), AppError> {
         log::warn!("blocked IPC call from non-local page");
         Err(AppError::forbidden())
     }
+}
+
+/// [`guard`] with one documented exception: `notify` may also be called while
+/// the main window shows the *configured* server origin (the SPA raises
+/// notifications through the `window.Notification` shim). The origin is
+/// re-checked here against the live config, so a stale or never-configured
+/// origin is rejected even if an old runtime ACL entry lingers.
+fn guard_allow_server_origin(
+    window: &WebviewWindow,
+    state: &State<'_, AppState>,
+) -> Result<(), AppError> {
+    let url = window.url().map_err(|_| AppError::forbidden())?;
+    if window.label() != "main" {
+        log::warn!("blocked IPC call from window {}", window.label());
+        return Err(AppError::forbidden());
+    }
+    if is_local_app_url(&url) {
+        return Ok(());
+    }
+    let server_origin = state.config().server().map(|s| s.url().origin());
+    if server_origin.is_some_and(|o| o == url.origin()) {
+        return Ok(());
+    }
+    log::warn!("blocked IPC call from a page outside the app and server origins");
+    Err(AppError::forbidden())
 }
 
 #[derive(Serialize)]
@@ -64,12 +92,14 @@ pub fn get_server_url(
     Ok(state.config().server().map(|s| s.as_string()))
 }
 
-/// Validate, persist and open the server. The new URL is only navigated to if
-/// saving succeeded.
+/// Validate, persist and open the server. The window first shows the offline
+/// screen when the server does not answer, so the user never faces a blank
+/// webview. Also grants the server origin the single notification command.
 #[tauri::command]
 pub fn set_server_url(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    app: AppHandle,
     url: String,
 ) -> Result<String, AppError> {
     guard(&window)?;
@@ -77,7 +107,8 @@ pub fn set_server_url(
     let canonical = server.as_string();
     state.update_config(|c| c.server_url = Some(canonical.clone()))?;
     log::info!("server configured");
-    navigate(&window, server.url().clone())?;
+    notifications::grant_server_ipc(&app, &server);
+    connectivity::goto_server_or_offline(&app, &window, server.url().clone());
     Ok(canonical)
 }
 
@@ -85,6 +116,37 @@ pub fn set_server_url(
 pub fn clear_server_url(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), AppError> {
     guard(&window)?;
     state.update_config(|c| c.server_url = None)
+}
+
+/// Offline screen's Retry: re-probe and return to the last server URL.
+#[tauri::command]
+pub async fn retry_connection(window: WebviewWindow, app: AppHandle) -> Result<(), AppError> {
+    guard(&window)?;
+    connectivity::retry_connection(&app, window).await
+}
+
+/// Raise a native notification on behalf of the main window. Only shown while
+/// the page is unfocused and under the rate limit; click focuses the window
+/// and opens the validated `path` on the configured server.
+#[tauri::command]
+pub fn notify(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    title: String,
+    body: String,
+    path: Option<String>,
+) -> Result<(), AppError> {
+    guard_allow_server_origin(&window, &state)?;
+    let request = NotificationRequest::validate(&title, &body, path.as_deref())?;
+    if window.is_focused().unwrap_or(true) {
+        return Ok(());
+    }
+    if !state.notify_permit() {
+        log::warn!("notification dropped: rate limit reached");
+        return Ok(());
+    }
+    notifications::show(&app, &request)
 }
 
 fn secret_err(e: SecretError) -> AppError {
