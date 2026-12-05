@@ -254,6 +254,16 @@ type ToolOAuthConfig struct {
 	GoogleCalendar  OAuthProviderConfig
 	RedirectBase    string
 	CalendarBaseURL string
+	// DriveBaseURL, GmailBaseURL and SlackAPIBaseURL point the connector
+	// clients at their provider APIs (overridden in tests).
+	DriveBaseURL    string
+	GmailBaseURL    string
+	SlackAPIBaseURL string
+	// SlackSigningSecret verifies Slack Events API requests. Empty = the
+	// inbound Slack channel is off (outbound posting still works).
+	SlackSigningSecret string
+	// ConnectorMaxImport caps how many items one import request may pull.
+	ConnectorMaxImport int
 }
 
 // dotenvPaths are where a repo-root .env may sit relative to the working
@@ -577,6 +587,12 @@ func Load() (Config, error) {
 			},
 			RedirectBase:    env("TOOL_OAUTH_REDIRECT_BASE", os.Getenv("OAUTH_REDIRECT_BASE")),
 			CalendarBaseURL: env("GOOGLE_CALENDAR_BASE_URL", "https://www.googleapis.com"),
+			DriveBaseURL:    env("GOOGLE_DRIVE_BASE_URL", "https://www.googleapis.com"),
+			GmailBaseURL:    env("GMAIL_BASE_URL", "https://gmail.googleapis.com"),
+			SlackAPIBaseURL: env("SLACK_API_BASE_URL", "https://slack.com/api"),
+
+			SlackSigningSecret: os.Getenv("SLACK_SIGNING_SECRET"),
+			ConnectorMaxImport: int(envInt64("CONNECTOR_MAX_IMPORT", 20)),
 		},
 
 		CredentialEncryptionKey:         env("CREDENTIAL_ENCRYPTION_KEY", os.Getenv("JWT_SECRET")),

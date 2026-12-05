@@ -92,6 +92,31 @@ var DefaultCatalog = []CatalogApp{
 		},
 	},
 	{
+		ID:           "notion",
+		Name:         "Notion",
+		Mention:      "notion",
+		Category:     "Knowledge",
+		Description:  "Search and read Notion pages and databases shared with your integration.",
+		Icon:         "notion",
+		RequiresAuth: true,
+		AuthType:     "token",
+		AuthPrompt:   "Notion internal integration token (share pages with the integration first)",
+		Tools: []Tool{
+			{
+				Name:        "notion_search",
+				Description: "Search Notion pages and databases by title (empty query lists the most recently edited).",
+				InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"Title keywords"},"limit":{"type":"integer","description":"Maximum results (1-25, default 10)"}}}`),
+				Annotations: roTool,
+			},
+			{
+				Name:        "notion_read_page",
+				Description: "Read the text content of a Notion page by its ID (from notion_search).",
+				InputSchema: json.RawMessage(`{"type":"object","properties":{"page_id":{"type":"string"}},"required":["page_id"]}`),
+				Annotations: roTool,
+			},
+		},
+	},
+	{
 		ID:           "web_fetch",
 		Name:         "Web Reader & Fetch",
 		Mention:      "web_fetch",
