@@ -76,6 +76,8 @@ import {
   MAX_ATTACHED_FILES,
   MAX_ATTACHED_CHARS,
   isSupportedDocOrCodeFile,
+  MEDIA_ACCEPT,
+  statusLabel,
   processAttachedFile,
   formatPromptWithFiles,
   extractFilesAndPrompt,
@@ -945,7 +947,7 @@ export function ProjectWorkspacePage() {
                 ref={projectFileInputRef}
                 type="file"
                 multiple
-                accept=".txt,.md,.pdf,.docx,.xlsx,.pptx,.csv,.tsv,.json,.yaml,.yml,.py,.js,.ts,.tsx,.jsx,.go,.rs,.sh,.sql"
+                accept={`.txt,.md,.pdf,.docx,.xlsx,.pptx,.csv,.tsv,.json,.yaml,.yml,.py,.js,.ts,.tsx,.jsx,.go,.rs,.sh,.sql,${MEDIA_ACCEPT}`}
                 hidden
                 onChange={(e) => void handleProjectFileUpload(e.target.files)}
               />
@@ -1014,7 +1016,7 @@ export function ProjectWorkspacePage() {
                                   : "bg-amber-500/10 text-amber-600"
                             )}
                           >
-                            {f.status}
+                            {statusLabel(f)}
                           </span>
                         </div>
                       </div>
@@ -1134,6 +1136,7 @@ export function ProjectWorkspacePage() {
         />
       ) : null}
       <ParsedFileViewerDialog
+        listenable
         open={Boolean(viewingFile) && !viewingFile?.page}
         onOpenChange={(open) => {
           if (!open) setViewingFile(null);

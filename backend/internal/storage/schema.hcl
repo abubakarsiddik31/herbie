@@ -1061,6 +1061,11 @@ table "documents" {
     null    = false
     default = sql("now()")
   }
+  column "progress" {
+    type    = smallint
+    null    = false
+    default = 0
+  }
   primary_key {
     columns = [column.id]
   }
@@ -2709,5 +2714,83 @@ table "research_runs" {
       column = column.created_at
     }
     where = sql("status = 'queued'")
+  }
+}
+
+table "audio_clips" {
+  schema = schema.public
+  column "id" {
+    type    = uuid
+    null    = false
+    default = sql("gen_random_uuid()")
+  }
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "conversation_id" {
+    type = uuid
+    null = true
+  }
+  column "message_id" {
+    type = uuid
+    null = true
+  }
+  column "object_key" {
+    type = text
+    null = false
+  }
+  column "mime" {
+    type = text
+    null = false
+  }
+  column "size_bytes" {
+    type = bigint
+    null = false
+  }
+  column "duration_ms" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+  column "transcript" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  foreign_key "audio_clips_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "audio_clips_conversation_id_fkey" {
+    columns     = [column.conversation_id]
+    ref_columns = [table.conversations.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "audio_clips_message_id_fkey" {
+    columns     = [column.message_id]
+    ref_columns = [table.messages.column.id]
+    on_delete   = CASCADE
+  }
+  index "idx_audio_clips_message" {
+    columns = [column.message_id]
+    where   = "message_id IS NOT NULL"
+  }
+  index "idx_audio_clips_conversation" {
+    columns = [column.conversation_id]
+    where   = "conversation_id IS NOT NULL"
+  }
+  index "idx_audio_clips_unattached" {
+    columns = [column.created_at]
+    where   = "message_id IS NULL"
   }
 }

@@ -27,11 +27,17 @@ type SweepObjects interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// SweepAudio expires voice-message clips that were recorded but never sent.
+type SweepAudio interface {
+	ExpireUnattached(ctx context.Context, before time.Time) ([]string, error)
+}
+
 // SweepResult counts what one pass found.
 type SweepResult struct {
 	OrphanVectors  int // document ids in Weaviate with no row (deleted)
 	OrphanObjects  int // stored objects with no row (deleted)
 	MissingObjects int // ready rows whose original is gone (reported only)
+	ExpiredClips   int // unsent voice-message clips removed
 }
 
 // Sweeper reconciles Postgres, Weaviate and MinIO. Postgres is the source of
@@ -42,9 +48,13 @@ type Sweeper struct {
 	Docs    SweepDocs
 	Vectors SweepVectors
 	Objects SweepObjects
-	Grace   time.Duration
-	Log     *slog.Logger
-	Now     func() time.Time
+	// Audio, when set, expires unsent voice clips older than AudioTTL
+	// (default 24h) and drops their objects.
+	Audio    SweepAudio
+	AudioTTL time.Duration
+	Grace    time.Duration
+	Log      *slog.Logger
+	Now      func() time.Time
 }
 
 // DocIDFromKey extracts the document id from an object key laid out as
@@ -132,6 +142,23 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 			}
 		}
 	}
+	if s.Audio != nil && s.Objects != nil {
+		ttl := s.AudioTTL
+		if ttl <= 0 {
+			ttl = 24 * time.Hour
+		}
+		keys, err := s.Audio.ExpireUnattached(ctx, now().Add(-ttl))
+		if err != nil {
+			return res, err
+		}
+		for _, k := range keys {
+			if err := s.Objects.Delete(ctx, k); err != nil {
+				s.Log.Error("sweep: delete expired clip", "key", k, "err", err)
+				continue
+			}
+			res.ExpiredClips++
+		}
+	}
 	return res, nil
 }
 
@@ -146,8 +173,8 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 		case <-t.C:
 			if res, err := s.Sweep(ctx); err != nil {
 				s.Log.Error("sweep failed", "err", err)
-			} else if res.OrphanVectors+res.OrphanObjects+res.MissingObjects > 0 {
-				s.Log.Info("sweep", "orphanVectors", res.OrphanVectors, "orphanObjects", res.OrphanObjects, "missingObjects", res.MissingObjects)
+			} else if res.OrphanVectors+res.OrphanObjects+res.MissingObjects+res.ExpiredClips > 0 {
+				s.Log.Info("sweep", "orphanVectors", res.OrphanVectors, "orphanObjects", res.OrphanObjects, "missingObjects", res.MissingObjects, "expiredClips", res.ExpiredClips)
 			}
 			t.Reset(interval)
 		}

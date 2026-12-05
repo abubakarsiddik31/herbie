@@ -264,9 +264,15 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Feedback != nil {
 		feedback, _ = s.deps.Feedback.ForConversation(r.Context(), conv.ID, userID)
 	}
+	transcript := transcriptMessages(msgs, leaf, true, feedback)
+	if clips := s.audioForMessages(r.Context(), userID, userMessageIDs(transcript)); len(clips) > 0 {
+		for i := range transcript {
+			transcript[i].Audio = clips[transcript[i].ID]
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"conversation": toConversationDTO(conv),
-		"messages":     transcriptMessages(msgs, leaf, true, feedback),
+		"messages":     transcript,
 		"context": map[string]any{
 			"estimatedTokens": estimatedTokens,
 			"thresholdTokens": compThreshold,
@@ -291,6 +297,9 @@ type msgDTO struct {
 	CreatedAt string     `json:"createdAt"`
 	Usage     *usageDTO  `json:"usage,omitempty"`
 	Images    []imageDTO `json:"images,omitempty"`
+	// Audio lists the voice messages sent with this row; the player streams
+	// each one from /api/audio/{id}/content.
+	Audio []audioClipDTO `json:"audio,omitempty"`
 	// GeneratedImages are gallery images the run created before this answer;
 	// the client fetches each through /api/images/{id}/content.
 	GeneratedImages []generatedImageRef `json:"generatedImages,omitempty"`
@@ -708,6 +717,7 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 	userID, _ := userIDFrom(r.Context())
 	s.purgeConversationDocs(r.Context(), r.PathValue("id"), userID)
 	s.purgeImageObjects(r.Context(), userID, r.PathValue("id"), "")
+	s.purgeAudioObjects(r.Context(), userID, r.PathValue("id"), "")
 	if err := s.deps.Convos.Delete(r.Context(), r.PathValue("id"), userID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "conversation not found")

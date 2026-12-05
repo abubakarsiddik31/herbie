@@ -1,6 +1,7 @@
-import React, { isValidElement, useEffect, useMemo, useRef, useState } from "react";
+import React, { isValidElement, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, Code as CodeIcon, Eye, Maximize2, Pencil, RotateCcw, Loader2, Sparkles } from "lucide-react";
 import { useTheme } from "next-themes";
+import { ReadAloudControls } from "@/features/voice/ReadAloudControls";
 import { artifactInfo, useArtifactActions, useArtifactDraft } from "@/components/ai/artifacts";
 import { ArtifactEditor, CsvPreview, ExportMenu, MarkdownDocPreview } from "@/components/ai/ArtifactTools";
 import {
@@ -233,7 +234,8 @@ export function CodeBlock({
   const info = artifactInfo(language);
   const isPreviewable = info !== null;
   const canEdit = isPreviewable && !streaming;
-  const { onIterate } = useArtifactActions();
+  const { onIterate, reader } = useArtifactActions();
+  const readId = useId();
   const { edited, save, revert } = useArtifactDraft(originalCode, canEdit);
   const code = edited ?? originalCode;
   const [editing, setEditing] = useState(false);
@@ -298,6 +300,7 @@ export function CodeBlock({
           <Sparkles className="size-3.5" />
         </button>
       )}
+      {reader && info.kind === "document" && <ReadAloudControls reader={reader} id={`artifact:${readId}`} text={code} />}
       <ExportMenu kind={info.kind} source={code} />
     </>
   );

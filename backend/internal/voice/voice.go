@@ -12,11 +12,20 @@ import (
 	"strings"
 )
 
+// Segment is one timed span of a transcript. Start and End are seconds from
+// the beginning of the audio.
+type Segment struct {
+	Start, End float64
+	Text       string
+}
+
 // Transcript is the result of one transcription.
 type Transcript struct {
 	Text string
 	// Seconds is the audio duration the provider billed for.
 	Seconds float64
+	// Segments carries per-span timing when the provider reports it.
+	Segments []Segment
 }
 
 // Transcriber turns recorded audio into text.
@@ -41,6 +50,14 @@ type Synthesizer interface {
 // leaking provider detail to the client.
 var ErrProvider = errors.New("voice provider error")
 
+// ErrRejected marks audio the provider or the decoder refuses (corrupt,
+// unsupported, too large): retrying the same bytes cannot help.
+var ErrRejected = errors.New("audio rejected")
+
+// ErrBudget is returned by a media gate when the user's budget refuses more
+// spend part-way through a long transcription.
+var ErrBudget = errors.New("usage budget reached")
+
 // Config configures the voice feature. It is enabled when a key is set.
 type Config struct {
 	APIKey  string
@@ -51,6 +68,9 @@ type Config struct {
 	STTModel string
 	TTSModel string
 	TTSVoice string
+	// TTSVoices is the allow-list users can pick from; empty means any
+	// plain identifier is passed through to the provider.
+	TTSVoices []string
 
 	// STTPerMinuteUSD and TTSPerMCharsUSD price the ledger rows.
 	STTPerMinuteUSD float64
@@ -58,10 +78,53 @@ type Config struct {
 
 	MaxAudioBytes int64
 	MaxTTSChars   int
+
+	// Media transcription (podcasts, meetings, video) runs in the document
+	// ingestion queue. TranscribeDisabled turns it off while keeping
+	// dictation and read-aloud; FFmpegPath overrides the PATH lookup.
+	TranscribeDisabled bool
+	MediaMaxBytes      int64
+	MaxMediaMinutes    int
+	ChunkSeconds       int
+	FFmpegPath         string
 }
+
+// TranscribeEnabled reports whether media uploads can be transcribed.
+func (c Config) TranscribeEnabled() bool { return c.Enabled() && !c.TranscribeDisabled }
 
 // Enabled reports whether the provider can be called.
 func (c Config) Enabled() bool { return !c.Disabled && strings.TrimSpace(c.APIKey) != "" }
+
+// Voices returns the selectable TTS voices, always including the default.
+func (c Config) Voices() []string {
+	out := make([]string, 0, len(c.TTSVoices)+1)
+	seen := map[string]bool{}
+	for _, v := range append([]string{c.TTSVoice}, c.TTSVoices...) {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// ResolveVoice maps a requested voice to one the server allows: the default
+// for an empty or unknown request. With no allow-list configured, any name
+// is passed through.
+func (c Config) ResolveVoice(v string) string {
+	if v == "" {
+		return c.TTSVoice
+	}
+	if len(c.TTSVoices) == 0 {
+		return v
+	}
+	for _, a := range c.Voices() {
+		if a == v {
+			return v
+		}
+	}
+	return c.TTSVoice
+}
 
 // STTCostMicros prices seconds of audio in micro-USD.
 func (c Config) STTCostMicros(seconds float64) int64 {

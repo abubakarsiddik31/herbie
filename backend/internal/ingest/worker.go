@@ -23,6 +23,12 @@ type Queue interface {
 	ReapStale(ctx context.Context, lease time.Duration, maxAttempts int) (requeued, failed int, err error)
 }
 
+// ProgressQueue is the optional queue side that records transcription
+// progress; *storage.Documents satisfies it.
+type ProgressQueue interface {
+	SetProgress(ctx context.Context, id string, attempt, pct int) error
+}
+
 // Indexer indexes a stored original; *rag.Service satisfies it.
 type Indexer interface {
 	IngestStored(ctx context.Context, key, userID, documentID, docTitle, mime string) (int, rag.EmbedUsage, error)
@@ -150,8 +156,18 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	if err != nil || doc == nil {
 		return false, err
 	}
-	chunks, usage, ierr := w.idx.IngestStored(ctx, doc.ObjectKey, doc.UserID, doc.ID, doc.Filename, doc.Mime)
-	if w.usage != nil && (usage.InputTokens > 0 || usage.OCRIn > 0 || usage.OCROut > 0) {
+	ictx := ctx
+	if pq, ok := w.q.(ProgressQueue); ok && rag.IsMediaMime(doc.Mime) {
+		ictx = rag.WithProgress(ctx, func(pct int) {
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := pq.SetProgress(pctx, doc.ID, doc.Attempts, pct); err != nil {
+				w.log.Warn("ingest progress", "document", doc.ID, "err", err)
+			}
+		})
+	}
+	chunks, usage, ierr := w.idx.IngestStored(ictx, doc.ObjectKey, doc.UserID, doc.ID, doc.Filename, doc.Mime)
+	if w.usage != nil && (usage.InputTokens > 0 || usage.OCRIn > 0 || usage.OCROut > 0 || usage.STTSeconds > 0) {
 		w.usage(ctx, *doc, usage)
 	}
 	// Finish with a context that survives shutdown so a claimed document is

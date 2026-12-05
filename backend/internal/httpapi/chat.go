@@ -223,6 +223,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Content         string       `json:"content"`
 		Images          []imageInput `json:"images"`
+		AudioIDs        []string     `json:"audioIds"`
 		ReplyToID       string       `json:"replyToId"`
 		ClientMessageID string       `json:"clientMessageId"`
 	}
@@ -231,8 +232,12 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Content = storage.SanitizeText(req.Content)
-	if strings.TrimSpace(req.Content) == "" && len(req.Images) == 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "content or images is required")
+	if strings.TrimSpace(req.Content) == "" && len(req.Images) == 0 && len(req.AudioIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "content, images or audio is required")
+		return
+	}
+	if len(req.AudioIDs) > maxAudioPerMessage {
+		writeError(w, http.StatusBadRequest, "validation_error", fmt.Sprintf("at most %d voice messages per message", maxAudioPerMessage))
 		return
 	}
 	if runes := []rune(req.Content); len(runes) > maxPromptChars {
@@ -260,6 +265,33 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := s.runSpecFor(ctx, conv)
+
+	// Voice messages: the clips must be this user's and still unsent. Their
+	// transcripts join the text so the model, search and exports see the words.
+	var clips []storage.AudioClip
+	if len(req.AudioIDs) > 0 {
+		if s.deps.Audio == nil {
+			writeError(w, http.StatusBadRequest, "validation_error", "voice messages are not available")
+			return
+		}
+		ids := make([]string, 0, len(req.AudioIDs))
+		for _, id := range req.AudioIDs {
+			if validUUID(id) == "" {
+				writeError(w, http.StatusBadRequest, "validation_error", "invalid audio id")
+				return
+			}
+			ids = append(ids, id)
+		}
+		clips, err = s.deps.Audio.Unattached(ctx, userID, ids)
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "validation_error", "a voice message was not found or was already sent")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "could not load voice messages")
+			return
+		}
+	}
 
 	// Retried sends carry the same client id: return the existing prompt
 	// instead of creating a duplicate turn. Checked before quote resolution
@@ -294,7 +326,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Raw content stays in messages.content; only the model-facing copy
 	// carries the quote block.
-	modelContent := composeUserContent(req.Content, quoteText)
+	userText := req.Content
+	if len(clips) > 0 {
+		req.Content = composeAudioContent(userText, clips, false)
+	}
+	modelContent := composeUserContent(composeAudioContentIf(userText, clips), quoteText)
 
 	// A paused conversation must be resolved before new turns.
 	if s.blockedByPendingApproval(w, ctx, convID, userID) {
@@ -316,7 +352,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 
 	// Auto-title from the first user message.
 	if n, err := s.deps.Convos.CountMessages(ctx, convID, userID); err == nil && n == 0 {
-		_ = s.deps.Convos.SetHeuristicTitle(ctx, convID, userID, deriveConversationTitle(req.Content))
+		titleText := userText
+		if strings.TrimSpace(userText) == "" && len(clips) > 0 {
+			titleText = clips[0].Transcript
+		}
+		_ = s.deps.Convos.SetHeuristicTitle(ctx, convID, userID, deriveConversationTitle(titleText))
 	}
 
 	// History is the path to the current leaf; the new prompt becomes its
@@ -356,6 +396,15 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		s.deps.Log.Error("could not store message", "err", err, "conv_id", convID)
 		writeError(w, http.StatusInternalServerError, "internal", "could not store message")
 		return
+	}
+	if len(clips) > 0 {
+		ids := make([]string, len(clips))
+		for i, c := range clips {
+			ids[i] = c.ID
+		}
+		if err := s.deps.Audio.Attach(ctx, userID, convID, promptID, ids); err != nil {
+			s.deps.Log.Error("could not attach voice messages", "err", err, "conv_id", convID)
+		}
 	}
 	if err := s.deps.Convos.SetActiveLeaf(ctx, convID, userID, promptID); err != nil {
 		s.deps.Log.Error("could not set active leaf", "err", err, "conv_id", convID)

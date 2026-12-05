@@ -338,3 +338,37 @@ describe("useChat budget errors", () => {
     expect(result.current.status).toBe("error");
   });
 });
+
+describe("useChat voice messages", () => {
+  const clip = { id: "clip-1", mime: "audio/webm", durationMs: 3000, transcript: "what is on my calendar" };
+
+  it("sends the clip ids and shows the transcript in the optimistic message", async () => {
+    let body: Record<string, unknown> = {};
+    server.use(
+      http.post("*/api/conversations/c1/messages", async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return new HttpResponse(
+          sseBody([
+            'event: delta\ndata: {"text":"ok"}\n\n',
+            'event: done\ndata: {"messageId":"m1","inputTokens":1,"outputTokens":1,"requests":1,"costUsd":0}\n\n',
+          ]),
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      await result.current.send("", "c1", undefined, undefined, undefined, undefined, [clip]);
+    });
+    expect(body.audioIds).toEqual(["clip-1"]);
+    const user = result.current.messages.find((m) => m.role === "user");
+    expect(user?.content).toBe("🎙️ what is on my calendar");
+    expect(user?.audio).toEqual([clip]);
+  });
+
+  it("puts typed text before the transcript", async () => {
+    const { withTranscripts } = await import("./useChat");
+    expect(withTranscripts("look at this", [clip])).toBe("look at this\n\n🎙️ what is on my calendar");
+    expect(withTranscripts("plain")).toBe("plain");
+  });
+});
