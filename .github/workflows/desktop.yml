@@ -1,0 +1,114 @@
+name: Desktop
+
+# Separate from ci.yml on purpose: the `desktop` job is NOT a required check and
+# only runs when desktop/ changes. macOS/Windows builds run on manual dispatch
+# and release tags only, to keep CI cost low.
+on:
+  pull_request:
+    branches: [main]
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+  push:
+    branches: [main]
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    tags: ["desktop-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  desktop:
+    name: desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            frontend/package-lock.json
+      - name: system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libdbus-1-dev \
+            libssl-dev libxdo-dev xdg-utils xvfb patchelf
+      - name: rust toolchain
+        run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+      - name: install JS deps
+        run: |
+          (cd desktop && npm ci --no-audit --no-fund)
+          (cd frontend && npm ci --no-audit --no-fund)
+      - name: make desktop-check
+        env:
+          DESKTOP_FULL: "1"
+        run: make desktop-check
+      - name: build (debug, no bundle)
+        working-directory: desktop
+        run: npx tauri build --debug --no-bundle
+      - name: smoke e2e (launch, load UI, IPC round-trip, exit)
+        working-directory: desktop
+        env:
+          HERBIE_DESKTOP_SMOKE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+        run: timeout 120 xvfb-run -a target/debug/herbie-desktop
+
+  bundles:
+    name: bundle (${{ matrix.os }})
+    # Not on pull requests: only manual runs and release tags.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/desktop-v')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libdbus-1-dev \
+            libssl-dev libxdo-dev xdg-utils patchelf
+      - name: rust toolchain
+        shell: bash
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+      - name: install JS deps
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      # Unsigned baseline bundles. Signing/notarization/updater artifacts are
+      # added in the release workflow described in desktop/GUIDE.md ("Release").
+      - name: tauri build
+        working-directory: desktop
+        run: npx tauri build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: herbie-desktop-${{ matrix.os }}
+          path: desktop/target/release/bundle/**
+          if-no-files-found: error
+          retention-days: 7

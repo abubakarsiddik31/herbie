@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Connect to Herbie</title>
+    <link rel="stylesheet" href="connect.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Connect to Herbie</h1>
+      <p class="lead">Enter the address of your Herbie server.</p>
+      <form id="form" novalidate>
+        <label for="server">Server URL</label>
+        <input
+          id="server"
+          name="server"
+          type="url"
+          inputmode="url"
+          autocomplete="url"
+          spellcheck="false"
+          placeholder="https://herbie.example.com"
+          required
+        />
+        <p id="error" class="error" role="alert" hidden></p>
+        <button id="submit" type="submit">Connect</button>
+      </form>
+      <p class="hint">Use https://. Plain http:// is only accepted for localhost.</p>
+      <p id="version" class="version"></p>
+    </main>
+    <script src="connect.js"></script>
+  </body>
+</html>
