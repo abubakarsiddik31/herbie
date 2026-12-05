@@ -502,6 +502,20 @@ func (s *Workflows) UpdateRun(ctx context.Context, r WorkflowRun) error {
 	return nil
 }
 
+// FailStaleRuns marks runs still `running` that started before cutoff as
+// failed ("interrupted"): their process died or their request was torn down
+// before the final state could be written. Returns how many were swept.
+func (s *Workflows) FailStaleRuns(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE workflow_runs
+		 SET status = 'failed', error = 'interrupted: the run did not finish', finished_at = now()
+		 WHERE status = 'running' AND created_at < $1`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("fail stale workflow runs: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // WorkflowCredentials store methods
 
 const workflowCredentialColumns = `id, user_id::text, name, type, provider, scopes, expires_at, data, created_at, updated_at`

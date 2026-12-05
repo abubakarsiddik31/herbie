@@ -111,6 +111,18 @@ func (u *Users) SetEmailVerified(ctx context.Context, userID string, at time.Tim
 	return nil
 }
 
+// ClearPassword nulls the password hash (account becomes OAuth/reset only).
+func (u *Users) ClearPassword(ctx context.Context, userID string) error {
+	tag, err := u.pool.Exec(ctx, `UPDATE users SET password_hash = NULL WHERE id = $1`, userID)
+	if err != nil {
+		return fmt.Errorf("clear password: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (u *Users) Instructions(ctx context.Context, userID string) (string, error) {
 	var text string
 	if err := u.pool.QueryRow(ctx, `SELECT default_instructions FROM users WHERE id = $1`, userID).Scan(&text); err != nil {

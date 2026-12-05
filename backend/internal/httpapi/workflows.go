@@ -70,6 +70,7 @@ type WorkflowStore interface {
 	GetRun(ctx context.Context, id, userID string) (storage.WorkflowRun, error)
 	ListRuns(ctx context.Context, workflowID, userID string, limit int) ([]storage.WorkflowRun, error)
 	UpdateRun(ctx context.Context, r storage.WorkflowRun) error
+	FailStaleRuns(ctx context.Context, cutoff time.Time) (int64, error)
 
 	ListVersions(ctx context.Context, workflowID, userID string) ([]storage.WorkflowVersion, error)
 	GetVersion(ctx context.Context, workflowID, userID string, version int) (storage.WorkflowVersion, error)
@@ -593,7 +594,7 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 			if res.Error != "" {
 				errStr = &res.Error
 			}
-			_ = s.deps.Workflows.UpdateRun(r.Context(), storage.WorkflowRun{
+			s.persistRunFinal(r.Context(), storage.WorkflowRun{
 				ID:          runRecord.ID,
 				UserID:      userID,
 				Status:      res.Status,
@@ -628,7 +629,9 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 	if res.Error != "" {
 		errStr = &res.Error
 	}
-	_ = s.deps.Workflows.UpdateRun(r.Context(), storage.WorkflowRun{
+	pctx, pcancel := detachedCtx(r.Context())
+	defer pcancel()
+	s.persistRunFinal(pctx, storage.WorkflowRun{
 		ID:          runRecord.ID,
 		UserID:      userID,
 		Status:      res.Status,
@@ -639,7 +642,7 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if s.deps.Audits != nil {
-		_ = s.deps.Audits.RecordToolAudit(r.Context(), storage.ToolAuditLog{
+		_ = s.deps.Audits.RecordToolAudit(pctx, storage.ToolAuditLog{
 			UserID:       userID,
 			CallerType:   "workflow",
 			CallerID:     wf.ID,
@@ -1003,7 +1006,7 @@ func (s *Server) handlePublicWebhook(w http.ResponseWriter, r *http.Request) {
 	if res.Error != "" {
 		errStr = &res.Error
 	}
-	_ = s.deps.Workflows.UpdateRun(r.Context(), storage.WorkflowRun{
+	s.persistRunFinal(r.Context(), storage.WorkflowRun{
 		ID:          runID,
 		UserID:      wf.UserID,
 		Status:      res.Status,
@@ -1015,13 +1018,10 @@ func (s *Server) handlePublicWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// If a custom webhook response was produced
 	if res.Response != nil {
-		for k, v := range res.Response.Headers {
+		for k, v := range workflow.SafeResponseHeaders(res.Response.Headers) {
 			w.Header().Set(k, v)
 		}
-		status := res.Response.StatusCode
-		if status == 0 {
-			status = http.StatusOK
-		}
+		status := workflow.SafeResponseStatus(res.Response.StatusCode)
 		writeJSON(w, status, res.Response.Body)
 		return
 	}
@@ -1166,4 +1166,21 @@ func sanitizeToolName(name string) string {
 		return "workflow_tool"
 	}
 	return s
+}
+
+// detachedCtx outlives a cancelled caller (a client that hung up mid-run)
+// so final run state can still be written.
+func detachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
+// persistRunFinal writes a run's terminal state on a context that survives
+// the caller's cancellation, so a dropped connection never leaves the row
+// `running` forever.
+func (s *Server) persistRunFinal(ctx context.Context, run storage.WorkflowRun) {
+	pctx, cancel := detachedCtx(ctx)
+	defer cancel()
+	if err := s.deps.Workflows.UpdateRun(pctx, run); err != nil {
+		s.deps.Log.Error("persist workflow run", "err", err, "run_id", run.ID)
+	}
 }

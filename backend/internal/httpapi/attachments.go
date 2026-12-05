@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -157,20 +158,66 @@ func (s *Server) handleListAttachments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"attachments": out})
 }
 
-// purgeConversationDocs removes the derived data (vectors, originals) of a
-// conversation's attachments before the conversation row — and with it the
-// document rows — is deleted. Best effort: leftovers are orphans, not leaks,
-// because retrieval is scoped by document id.
-func (s *Server) purgeConversationDocs(ctx context.Context, convID, userID string) {
-	if s.ragDisabled() {
-		return
+// purgeSet is the derived data (vectors, stored files) of rows about to be
+// deleted, collected BEFORE the delete so it can be purged AFTER it: the DB
+// row goes first, so a failed purge leaves only orphan objects (which the
+// sweeper reclaims), never a live row whose data is already gone.
+type purgeSet struct {
+	docs []storage.Document
+	keys []string
+}
+
+// collectPurge gathers what a conversation (convID) or project (projectID)
+// delete will orphan: attachments, project documents, generated images and
+// voice recordings. Best effort; a failed lookup just shrinks the set.
+func (s *Server) collectPurge(ctx context.Context, userID, convID, projectID string) purgeSet {
+	var ps purgeSet
+	if !s.ragDisabled() {
+		var lists [](func() ([]storage.Document, error))
+		if convID != "" {
+			lists = append(lists, func() ([]storage.Document, error) { return s.deps.Docs.ListByConversation(ctx, convID, userID) })
+		}
+		if projectID != "" {
+			lists = append(lists,
+				func() ([]storage.Document, error) { return s.deps.Docs.ListByProject(ctx, projectID, userID) },
+				func() ([]storage.Document, error) {
+					return s.deps.Docs.ListConversationAttachmentsByProject(ctx, projectID, userID)
+				})
+		}
+		for _, list := range lists {
+			docs, err := list()
+			if err != nil {
+				s.deps.Log.Error("list documents for purge failed", "conversation", convID, "project", projectID, "err", err)
+				continue
+			}
+			ps.docs = append(ps.docs, docs...)
+		}
 	}
-	docs, err := s.deps.Docs.ListByConversation(ctx, convID, userID)
-	if err != nil {
-		s.deps.Log.Error("list conversation attachments failed", "conversation", convID, "err", err)
-		return
+	if s.deps.Objects != nil {
+		if s.deps.Images != nil {
+			if keys, err := s.deps.Images.ObjectKeys(ctx, userID, convID, projectID); err != nil {
+				s.deps.Log.Error("list image objects failed", "err", err)
+			} else {
+				ps.keys = append(ps.keys, keys...)
+			}
+		}
+		if s.deps.Audio != nil {
+			if keys, err := s.deps.Audio.ObjectKeys(ctx, userID, convID, projectID); err != nil {
+				s.deps.Log.Error("list audio objects failed", "err", err)
+			} else {
+				ps.keys = append(ps.keys, keys...)
+			}
+		}
 	}
-	for _, d := range docs {
+	return ps
+}
+
+// runPurge deletes a collected set's vectors and objects, best effort, on a
+// context that survives the request.
+func (s *Server) runPurge(ctx context.Context, ps purgeSet) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	for _, d := range ps.docs {
 		if s.deps.Vectors != nil {
 			if err := s.deps.Vectors.DeleteDocument(ctx, d.ID); err != nil {
 				s.deps.Log.Error("weaviate delete failed", "document", d.ID, "err", err)
@@ -180,6 +227,13 @@ func (s *Server) purgeConversationDocs(ctx context.Context, convID, userID strin
 			_ = s.deps.Objects.Delete(ctx, d.ObjectKey)
 			_ = s.deps.Objects.Delete(ctx, rag.ParsedObjectKey(d.ObjectKey))
 			_ = s.deps.Objects.Delete(ctx, rag.PagesObjectKey(d.ObjectKey))
+		}
+	}
+	if s.deps.Objects != nil {
+		for _, k := range ps.keys {
+			if err := s.deps.Objects.Delete(ctx, k); err != nil {
+				s.deps.Log.Warn("delete object failed", "key", k, "err", err)
+			}
 		}
 	}
 }

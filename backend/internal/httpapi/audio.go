@@ -355,22 +355,3 @@ func (s *Server) audioForMessages(ctx context.Context, userID string, ids []stri
 	}
 	return out
 }
-
-// purgeAudioObjects removes the recordings of a conversation or project (both
-// empty = every clip of the user) ahead of the deletion that cascades the
-// clip rows. Best effort, like documents and images.
-func (s *Server) purgeAudioObjects(ctx context.Context, userID, convID, projectID string) {
-	if s.deps.Audio == nil || s.deps.Objects == nil {
-		return
-	}
-	keys, err := s.deps.Audio.ObjectKeys(ctx, userID, convID, projectID)
-	if err != nil {
-		s.deps.Log.Error("list audio objects failed", "err", err)
-		return
-	}
-	for _, k := range keys {
-		if err := s.deps.Objects.Delete(ctx, k); err != nil {
-			s.deps.Log.Warn("delete audio object failed", "key", k, "err", err)
-		}
-	}
-}

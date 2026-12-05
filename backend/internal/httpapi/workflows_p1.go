@@ -314,6 +314,8 @@ func (s *Server) StartWorkflowScheduler(parent context.Context) {
 	go func() {
 		t := time.NewTicker(tick)
 		defer t.Stop()
+		s.sweepStaleWorkflowRuns(parent)
+		lastSweep := time.Now()
 		for {
 			s.backfillWebhookSecrets(parent)
 			select {
@@ -321,9 +323,33 @@ func (s *Server) StartWorkflowScheduler(parent context.Context) {
 				return
 			case <-t.C:
 			}
+			if time.Since(lastSweep) >= staleRunSweepEvery {
+				s.sweepStaleWorkflowRuns(parent)
+				lastSweep = time.Now()
+			}
 			s.fireDueWorkflows(parent, time.Now(), sem)
 		}
 	}()
+}
+
+const (
+	// staleRunAfter is how long a run may sit `running` before it is
+	// presumed dead (process crash, torn-down request).
+	staleRunAfter      = 30 * time.Minute
+	staleRunSweepEvery = 10 * time.Minute
+)
+
+// sweepStaleWorkflowRuns fails runs stuck `running` past staleRunAfter. It
+// runs at startup and periodically.
+func (s *Server) sweepStaleWorkflowRuns(ctx context.Context) {
+	n, err := s.deps.Workflows.FailStaleRuns(ctx, time.Now().Add(-staleRunAfter))
+	if err != nil {
+		s.deps.Log.Error("workflow stale run sweep", "err", err)
+		return
+	}
+	if n > 0 {
+		s.deps.Log.Warn("failed stale workflow runs", "count", n)
+	}
 }
 
 // recordSkippedScheduledRun persists a "skipped" run row for a scheduled

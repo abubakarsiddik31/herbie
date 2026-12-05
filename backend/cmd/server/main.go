@@ -283,7 +283,7 @@ func main() {
 			ingestWake = worker.Wake
 			ingestWorkerRef.Store(worker)
 			go worker.Run(ctx)
-			sweeper := &ingest.Sweeper{Docs: docStore, Vectors: vs, Objects: objs, Audio: storage.NewAudioClips(pool), Grace: time.Hour, Log: log}
+			sweeper := &ingest.Sweeper{Docs: docStore, Vectors: vs, Objects: objs, Images: storage.NewImages(pool), Audio: storage.NewAudioClips(pool), Grace: time.Hour, Log: log}
 			go sweeper.Run(ctx, 6*time.Hour)
 		}
 		log.Info("rag enabled", "model", cfg.RAG.EmbeddingModel, "weaviate", cfg.RAG.WeaviateURL, "minio", cfg.RAG.MinIOEndpoint)

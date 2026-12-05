@@ -140,11 +140,17 @@ func insertDocument(ctx context.Context, q docQuerier, doc Document) (Document, 
 	if doc.ID == "" {
 		doc.ID = uuid.NewString()
 	}
+	// A non-zero NextAttemptAt holds the row back from the ingest worker
+	// (see ReleaseHold); zero means claimable immediately.
+	var holdUntil any
+	if !doc.NextAttemptAt.IsZero() {
+		holdUntil = doc.NextAttemptAt
+	}
 	row := q.QueryRow(ctx,
-		`INSERT INTO documents (id, user_id, object_key, filename, mime, size_bytes, project_id, content_hash, conversation_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9)
+		`INSERT INTO documents (id, user_id, object_key, filename, mime, size_bytes, project_id, content_hash, conversation_id, next_attempt_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, COALESCE($10::timestamptz, now()))
 		 RETURNING `+documentColumns,
-		doc.ID, doc.UserID, doc.ObjectKey, doc.Filename, doc.Mime, doc.SizeBytes, doc.ProjectID, doc.ContentHash, doc.ConversationID)
+		doc.ID, doc.UserID, doc.ObjectKey, doc.Filename, doc.Mime, doc.SizeBytes, doc.ProjectID, doc.ContentHash, doc.ConversationID, holdUntil)
 	return scanDocument(row)
 }
 
@@ -350,6 +356,23 @@ func (d *Documents) ListByConversation(ctx context.Context, conversationID, user
 	return scanDocuments(rows)
 }
 
+// ListConversationAttachmentsByProject returns the attachments of every
+// conversation inside a project (rows whose own project_id is NULL), so a
+// project delete can purge their stored files before the cascade removes
+// the rows.
+func (d *Documents) ListConversationAttachmentsByProject(ctx context.Context, projectID, userID string) ([]Document, error) {
+	rows, err := d.pool.Query(ctx,
+		`SELECT `+documentColumns+` FROM documents
+		 WHERE user_id = $1
+		   AND conversation_id IN (SELECT id FROM conversations WHERE user_id = $1 AND project_id = $2)
+		 ORDER BY created_at DESC`,
+		userID, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("list project conversation attachments: %w", err)
+	}
+	return scanDocuments(rows)
+}
+
 // ReadyIDsByConversation lists the IDs of a conversation's indexed
 // attachments; a chat searches them in addition to its library or project.
 func (d *Documents) ReadyIDsByConversation(ctx context.Context, conversationID, userID string) ([]string, error) {
@@ -442,6 +465,18 @@ func (d *Documents) DeferIngest(ctx context.Context, id string, attempt int, ret
 		return false, fmt.Errorf("defer document: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// ReleaseHold makes a pending document claimable now. Uploads insert the row
+// held back (NextAttemptAt in the future) and release it once the original
+// is in the object store, so the worker can never claim a row whose bytes
+// are not there yet.
+func (d *Documents) ReleaseHold(ctx context.Context, id string) error {
+	if _, err := d.pool.Exec(ctx,
+		`UPDATE documents SET next_attempt_at = now() WHERE id = $1 AND status = 'pending'`, id); err != nil {
+		return fmt.Errorf("release document hold: %w", err)
+	}
+	return nil
 }
 
 // Retry restarts a failed document with a fresh attempt budget. Any other

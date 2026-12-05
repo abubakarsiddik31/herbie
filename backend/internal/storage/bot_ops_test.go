@@ -82,7 +82,8 @@ func TestBotOperations(t *testing.T) {
 	if held.Status != "queued" || held.Attempt != 1 || held.RetryAt == nil || held.Error != "boom" || held.StartedAt != nil {
 		t.Fatalf("retry state: %+v", held)
 	}
-	if err := runs.SetRetry(ctx, run.ID, 1, time.Now().Add(-time.Second), 0, 0, 0, 0, "boom"); err != nil {
+	// Elapse the backoff directly: SetRetry only accepts a live (running) run.
+	if _, err := pool.Exec(ctx, `UPDATE bot_runs SET retry_at = now() - interval '1 second' WHERE id = $1`, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	c, err := runs.ClaimNext(ctx)

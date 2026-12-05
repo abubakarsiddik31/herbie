@@ -758,7 +758,10 @@ func (s *Server) handleToolOAuthDisconnect(w http.ResponseWriter, r *http.Reques
 	if s.deps.Workflows != nil {
 		cred, err := s.deps.Workflows.GetCredentialByProvider(r.Context(), userID, provider)
 		if err == nil && cred.ID != "" {
-			_ = s.deps.Workflows.DeleteCredential(r.Context(), cred.ID, userID)
+			if err := s.deps.Workflows.DeleteCredential(r.Context(), cred.ID, userID); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "could not disconnect "+provider)
+				return
+			}
 			disconnectedOAuth = true
 		}
 	}

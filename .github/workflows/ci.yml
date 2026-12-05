@@ -44,6 +44,8 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: make check
         run: make check
+      - name: race detector
+        run: make race
       - name: integration tests without cache
         working-directory: backend
         env:

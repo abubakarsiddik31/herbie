@@ -10,6 +10,8 @@ import (
 var (
 	ErrNotFound  = errors.New("storage: not found")
 	ErrDuplicate = errors.New("storage: duplicate")
+	// ErrConflict: a guarded state transition found the row in another state.
+	ErrConflict = errors.New("storage: state conflict")
 )
 
 // pgxErrNoRows aliases pgx.ErrNoRows so repos can map it to ErrNotFound

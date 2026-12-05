@@ -715,9 +715,9 @@ func (s *Server) handleArchiveConversation(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFrom(r.Context())
-	s.purgeConversationDocs(r.Context(), r.PathValue("id"), userID)
-	s.purgeImageObjects(r.Context(), userID, r.PathValue("id"), "")
-	s.purgeAudioObjects(r.Context(), userID, r.PathValue("id"), "")
+	// Collect first, delete the row, purge after: a failed delete must not
+	// leave a conversation whose attachments are already gone.
+	ps := s.collectPurge(r.Context(), userID, r.PathValue("id"), "")
 	if err := s.deps.Convos.Delete(r.Context(), r.PathValue("id"), userID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "conversation not found")
@@ -726,5 +726,6 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "internal", "could not delete")
 		return
 	}
+	s.runPurge(r.Context(), ps)
 	w.WriteHeader(http.StatusNoContent)
 }

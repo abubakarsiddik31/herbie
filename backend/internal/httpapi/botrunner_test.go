@@ -111,7 +111,31 @@ func (f *fakeBotRuns) SetWaitingApproval(_ context.Context, id string) error {
 	defer f.mu.Unlock()
 	for _, r := range f.rows {
 		if r.ID == id {
+			// Lenient on queued so handler tests can seed a parked run
+			// directly; terminal runs are never resurrected.
+			if r.Status != "queued" && r.Status != "running" && r.Status != "waiting_approval" {
+				return storage.ErrConflict
+			}
 			r.Status = "waiting_approval"
+			return nil
+		}
+	}
+	return storage.ErrNotFound
+}
+
+func (f *fakeBotRuns) CancelQueued(_ context.Context, id, runErr string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.rows {
+		if r.ID == id {
+			if r.Status != "queued" {
+				return storage.ErrConflict
+			}
+			r.Status = "cancelled"
+			r.Error = runErr
+			r.RetryAt = nil
+			now := time.Now()
+			r.FinishedAt = &now
 			return nil
 		}
 	}
@@ -123,6 +147,9 @@ func (f *fakeBotRuns) SetFinished(_ context.Context, id, status string, inTok, o
 	defer f.mu.Unlock()
 	for _, r := range f.rows {
 		if r.ID == id {
+			if r.Status != "queued" && r.Status != "running" && r.Status != "waiting_approval" {
+				return storage.ErrConflict
+			}
 			r.Status = status
 			r.InputTokens += inTok
 			r.OutputTokens += outTok
@@ -143,6 +170,9 @@ func (f *fakeBotRuns) SetRetry(_ context.Context, id string, attempt int, notBef
 	defer f.mu.Unlock()
 	for _, r := range f.rows {
 		if r.ID == id {
+			if r.Status != "running" && r.Status != "waiting_approval" {
+				return storage.ErrConflict
+			}
 			r.Status = "queued"
 			r.Attempt = attempt
 			r.RetryAt = &notBefore
