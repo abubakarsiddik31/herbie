@@ -2465,3 +2465,146 @@ table "app_settings" {
     on_delete   = SET_NULL
   }
 }
+
+table "research_runs" {
+  schema = schema.public
+  column "id" {
+    type    = uuid
+    null    = false
+    default = sql("gen_random_uuid()")
+  }
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "conversation_id" {
+    type = uuid
+    null = true
+  }
+  column "bot_id" {
+    type = uuid
+    null = true
+  }
+  column "question" {
+    type = text
+    null = false
+  }
+  column "model" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "status" {
+    type    = text
+    null    = false
+    default = "queued"
+  }
+  column "stage" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "plan" {
+    type    = jsonb
+    null    = false
+    default = sql("'{\"items\":[]}'::jsonb")
+  }
+  column "events" {
+    type    = jsonb
+    null    = false
+    default = sql("'[]'::jsonb")
+  }
+  column "sources" {
+    type    = jsonb
+    null    = false
+    default = sql("'[]'::jsonb")
+  }
+  column "claims" {
+    type    = jsonb
+    null    = false
+    default = sql("'[]'::jsonb")
+  }
+  column "report" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "error" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "input_tokens" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+  column "output_tokens" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+  column "requests" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+  column "cost_micro_usd" {
+    type    = bigint
+    null    = false
+    default = 0
+  }
+  column "delivered_at" {
+    type = timestamptz
+    null = true
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  column "started_at" {
+    type = timestamptz
+    null = true
+  }
+  column "finished_at" {
+    type = timestamptz
+    null = true
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  foreign_key "research_runs_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "research_runs_conversation_id_fkey" {
+    columns     = [column.conversation_id]
+    ref_columns = [table.conversations.column.id]
+    on_delete   = SET_NULL
+  }
+  foreign_key "research_runs_bot_id_fkey" {
+    columns     = [column.bot_id]
+    ref_columns = [table.bots.column.id]
+    on_delete   = SET_NULL
+  }
+  check "research_runs_status_check" {
+    expr = "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')"
+  }
+  index "idx_research_runs_user" {
+    on {
+      column = column.user_id
+    }
+    on {
+      column = column.created_at
+      desc   = true
+    }
+  }
+  index "idx_research_runs_queue" {
+    on {
+      column = column.created_at
+    }
+    where = sql("status = 'queued'")
+  }
+}
