@@ -19,6 +19,12 @@ import (
 // nested reservation would starve the tool; they are checked against the
 // ledger instead, and may overshoot by the one call in flight.
 func (s *Server) meteredResolver(userID string, reserve bool) func(string) (model.StreamingModel, error) {
+	return s.meteredResolverKind(userID, reserve, "workflow")
+}
+
+// meteredResolverKind is meteredResolver with the ledger kind the calls are
+// recorded under (deep research meters as "research").
+func (s *Server) meteredResolverKind(userID string, reserve bool, kind string) func(string) (model.StreamingModel, error) {
 	return func(modelName string) (model.StreamingModel, error) {
 		resolve := s.workflowModels
 		if resolve == nil {
@@ -30,7 +36,7 @@ func (s *Server) meteredResolver(userID string, reserve bool) func(string) (mode
 		if err != nil {
 			return nil, err
 		}
-		return &meteredModel{inner: inner, s: s, userID: userID, modelName: modelName, reserve: reserve}, nil
+		return &meteredModel{inner: inner, s: s, userID: userID, modelName: modelName, reserve: reserve, kind: kind}, nil
 	}
 }
 
@@ -40,6 +46,7 @@ type meteredModel struct {
 	userID    string
 	modelName string
 	reserve   bool
+	kind      string
 }
 
 func (m *meteredModel) admit(ctx context.Context) (func(), error) {
@@ -66,12 +73,12 @@ func (m *meteredModel) record(resp model.Response) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err := m.s.deps.Usage.Add(ctx, storage.UsageEvent{
-		UserID: m.userID, Kind: "workflow", Model: m.modelName,
+		UserID: m.userID, Kind: m.kind, Model: m.modelName,
 		InputTokens: resp.Usage.InputTokens, OutputTokens: resp.Usage.OutputTokens, Requests: 1,
 		CostMicros: m.s.deps.Rates.ChatCostMicrosFor(m.modelName, resp.Usage.InputTokens, resp.Usage.OutputTokens),
 	})
 	if err != nil && m.s.deps.Log != nil {
-		m.s.deps.Log.Error("record workflow usage", "err", err)
+		m.s.deps.Log.Error("record metered usage", "err", err, "kind", m.kind)
 	}
 }
 

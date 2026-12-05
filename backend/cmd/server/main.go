@@ -408,6 +408,7 @@ func main() {
 		BotNotifications: storage.NewBotNotifications(pool),
 		UserLookup:       users,
 		BotRoutines:      storage.NewBotRoutines(pool),
+		Research:         storage.NewResearchRuns(pool),
 		Agent:            agent,
 		Rates:            rates,
 		ModelKeys:        modelKeys,
@@ -444,6 +445,10 @@ func main() {
 		botSrv.StartBotRunner(ctx)
 		log.Info("bot runner started", "concurrency", cfg.BotRunnerConcurrency,
 			"poll_interval", cfg.BotRunnerPollInterval.String())
+	}
+	if cfg.ResearchEnabled {
+		botSrv.StartResearchRunner(ctx)
+		log.Info("research runner started", "concurrency", cfg.ResearchConcurrency)
 	}
 	if cfg.WorkflowSchedulerEnabled {
 		botSrv.StartWorkflowScheduler(ctx)
