@@ -693,7 +693,7 @@ func (s *Server) runSpecFor(ctx context.Context, conv storage.Conversation) chat
 		SystemPrompt: conv.SystemPrompt, RagEnabled: conv.RagEnabled,
 	}
 	if spec.Model == "" {
-		spec.Model = chat.DefaultModel(s.deps.ModelKeys).ID
+		spec.Model = chat.DefaultModel(s.modelKeys()).ID
 	}
 	// Precedence: conversation (or bot) > project > user > provider default.
 	if conv.ProjectID != nil && s.deps.Projects != nil {

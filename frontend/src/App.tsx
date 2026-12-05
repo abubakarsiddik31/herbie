@@ -18,6 +18,7 @@ import { ChatPage } from "@/pages/ChatPage";
 import { ToolsPage } from "@/pages/ToolsPage";
 import { UsagePage } from "@/pages/UsagePage";
 import { AdminBudgetsPage } from "@/features/admin/AdminBudgetsPage";
+import { AdminProvidersPage } from "@/features/admin/AdminProvidersPage";
 import { ProjectsPage } from "@/pages/ProjectsPage";
 import { ProjectWorkspacePage } from "@/pages/ProjectWorkspacePage";
 import { WorkflowsPage } from "@/pages/WorkflowsPage";
@@ -89,6 +90,7 @@ export default function App() {
               <Route path="/tools" element={<ToolsPage />} />
               <Route path="/usage" element={<UsagePage />} />
               <Route path="/admin/budgets" element={<AdminBudgetsPage />} />
+              <Route path="/admin/providers" element={<AdminProvidersPage />} />
               <Route path="/preferences" element={<PreferencesPage />} />
               <Route path="/documents" element={<Navigate to="/projects" replace />} />
             </Route>

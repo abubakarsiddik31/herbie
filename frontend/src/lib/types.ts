@@ -421,6 +421,27 @@ export interface AdminUserBudget {
   usage: { dayTokens: number; monthTokens: number; dayCostUsd: number; monthCostUsd: number };
   state: BudgetState;
 }
+export interface AdminProvider {
+  provider: string;
+  enabled: boolean;
+  keySource: "admin" | "env" | "none";
+  available: boolean;
+  models: number;
+}
+export interface AdminQuotas {
+  defaults: BudgetCaps;
+  effective: { dailyTokens: number; monthlyTokens: number; dailyUsd: number; monthlyUsd: number };
+  environment: { dailyTokens: number; monthlyTokens: number; dailyUsd: number; monthlyUsd: number };
+  warnPercent: number;
+}
+export interface AdminUserUsageRow {
+  kind: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  requests: number;
+  costUsd: number;
+}
 export interface AdminUser {
   id: string;
   email: string;

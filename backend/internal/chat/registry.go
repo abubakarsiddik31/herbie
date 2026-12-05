@@ -60,6 +60,7 @@ type clientOptionsFactory func(provider, modelName string, opts clientOptions) (
 // cache keyed by spec is fine — the catalog bounds the distinct keys.
 type ModelRegistry struct {
 	keys    ProviderKeys
+	keysMu  sync.RWMutex
 	new     clientFactory
 	newOpts clientOptionsFactory
 	counter CounterFactory
@@ -67,6 +68,24 @@ type ModelRegistry struct {
 	mu       sync.Mutex
 	cache    map[string]model.StreamingModel
 	counters map[string]tokens.Counter
+}
+
+func (r *ModelRegistry) currentKeys() ProviderKeys {
+	r.keysMu.RLock()
+	defer r.keysMu.RUnlock()
+	return r.keys
+}
+
+// SetKeys swaps the provider credentials at runtime and drops every cached
+// client and counter built from the old ones.
+func (r *ModelRegistry) SetKeys(keys ProviderKeys) {
+	r.keysMu.Lock()
+	r.keys = keys
+	r.keysMu.Unlock()
+	r.mu.Lock()
+	r.cache = map[string]model.StreamingModel{}
+	r.counters = nil
+	r.mu.Unlock()
 }
 
 // CounterFactory builds a provider token counter for a model. It is a test
@@ -136,18 +155,18 @@ func (r *ModelRegistry) CountInputTokens(ctx context.Context, spec RunSpec, mess
 func (r *ModelRegistry) productionCounter(provider, model string) (tokens.Counter, error) {
 	switch provider {
 	case "gemini":
-		if r.keys.Gemini == "" {
+		if r.currentKeys().Gemini == "" {
 			return nil, ErrNoTokenCounter
 		}
 		return golemgemini.NewCounter(golemgemini.Config{
-			APIKey: r.keys.Gemini, Model: model, BaseURL: r.keys.GeminiBaseURL,
+			APIKey: r.currentKeys().Gemini, Model: model, BaseURL: r.currentKeys().GeminiBaseURL,
 		})
 	case "anthropic":
-		if r.keys.Anthropic == "" {
+		if r.currentKeys().Anthropic == "" {
 			return nil, ErrNoTokenCounter
 		}
 		return golemanthropic.NewCounter(golemanthropic.Config{
-			APIKey: r.keys.Anthropic, Model: model, BaseURL: r.keys.AnthropicBaseURL,
+			APIKey: r.currentKeys().Anthropic, Model: model, BaseURL: r.currentKeys().AnthropicBaseURL,
 		})
 	}
 	return nil, ErrNoTokenCounter
@@ -217,7 +236,7 @@ func (r *ModelRegistry) Resolve(spec RunSpec) (model.StreamingModel, error) {
 // each run gets its own used-model recorder (the provider clients themselves
 // stay cached by their concrete Resolve calls).
 func (r *ModelRegistry) resolveAuto(spec RunSpec) (model.StreamingModel, error) {
-	available := Available(r.keys)
+	available := Available(r.currentKeys())
 	if len(available) == 0 {
 		return nil, fmt.Errorf("auto model requires a configured provider")
 	}
@@ -318,8 +337,8 @@ func (r *ModelRegistry) productionFactory(provider, modelName string, opts clien
 
 	switch provider {
 	case "gemini":
-		cfg := golemgemini.Config{APIKey: r.keys.Gemini, Model: modelName, BaseURL: r.keys.GeminiBaseURL, MaxTokens: maxOutputTokens}
-		if r.keys.GeminiBaseURL == "" {
+		cfg := golemgemini.Config{APIKey: r.currentKeys().Gemini, Model: modelName, BaseURL: r.currentKeys().GeminiBaseURL, MaxTokens: maxOutputTokens}
+		if r.currentKeys().GeminiBaseURL == "" {
 			cfg.BaseURL = "https://generativelanguage.googleapis.com"
 		}
 		cfg.Temperature = opts.Temperature
@@ -329,8 +348,8 @@ func (r *ModelRegistry) productionFactory(provider, modelName string, opts clien
 		}
 		return golemgemini.New(cfg)
 	case "openai":
-		cfg := golemopenai.Config{APIKey: r.keys.OpenAI, Model: modelName, BaseURL: r.keys.OpenAIBaseURL, MaxTokens: maxOutputTokens}
-		if r.keys.OpenAIBaseURL == "" {
+		cfg := golemopenai.Config{APIKey: r.currentKeys().OpenAI, Model: modelName, BaseURL: r.currentKeys().OpenAIBaseURL, MaxTokens: maxOutputTokens}
+		if r.currentKeys().OpenAIBaseURL == "" {
 			cfg.BaseURL = "https://api.openai.com/v1"
 		}
 		cfg.Temperature = opts.Temperature
@@ -342,9 +361,9 @@ func (r *ModelRegistry) productionFactory(provider, modelName string, opts clien
 		if anthropicMax > 8192 {
 			anthropicMax = 8192
 		}
-		cfg := golemanthropic.Config{APIKey: r.keys.Anthropic, Model: modelName, MaxTokens: anthropicMax}
-		if r.keys.AnthropicBaseURL != "" {
-			cfg.BaseURL = r.keys.AnthropicBaseURL
+		cfg := golemanthropic.Config{APIKey: r.currentKeys().Anthropic, Model: modelName, MaxTokens: anthropicMax}
+		if r.currentKeys().AnthropicBaseURL != "" {
+			cfg.BaseURL = r.currentKeys().AnthropicBaseURL
 		}
 		cfg.Temperature = opts.Temperature
 		cfg.TopP = opts.TopP

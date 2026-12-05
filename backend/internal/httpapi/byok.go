@@ -191,7 +191,7 @@ func (s *Server) auditProviderKey(ctx context.Context, userID, provider, action,
 
 // providerKeysFor merges the user's decrypted BYOK keys over the server keys.
 func (s *Server) providerKeysFor(ctx context.Context, userID string) chat.ProviderKeys {
-	keys := s.deps.ModelKeys
+	keys := s.modelKeys()
 	if !s.deps.Cfg.AllowUserProviderKeys || s.deps.UserProviderKeys == nil || s.deps.Vault == nil {
 		return keys
 	}
