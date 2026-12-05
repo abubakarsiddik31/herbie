@@ -42,6 +42,7 @@ import { useMCPServers } from "@/features/mcp/useMCPServers";
 import { useLinkCatalogApp, useUnlinkCatalogApp } from "@/features/mcp/useMCPCatalog";
 import { useSessions, useRevokeSession, useRevokeAllSessions } from "@/features/account/useSessions";
 import { useExportAccount, useDeleteAccount } from "@/features/account/useAccount";
+import { useImportConversations } from "@/features/chat/useImport";
 import { OAuthPopupDialog } from "@/features/workflows/OAuthPopupDialog";
 
 export const MAX_INSTRUCTIONS_CHARS = 4000;
@@ -63,6 +64,7 @@ export function SettingsDialog({ open, onOpenChange, defaultTab = "general" }: P
   const revokeSession = useRevokeSession();
   const revokeAllSessions = useRevokeAllSessions();
   const exportAccount = useExportAccount();
+  const importConversations = useImportConversations();
   const deleteAccount = useDeleteAccount();
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
@@ -915,6 +917,27 @@ export function SettingsDialog({ open, onOpenChange, defaultTab = "general" }: P
                       }
                     >
                       {exportAccount.isPending ? "Preparing…" : "Export data"}
+                    </Button>
+                    <Button variant="outline" size="sm" asChild disabled={importConversations.isPending}>
+                      <label className="cursor-pointer">
+                        {importConversations.isPending ? "Importing…" : "Import ChatGPT / Claude export"}
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          className="sr-only"
+                          aria-label="Import conversations file"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            if (!file) return;
+                            importConversations.mutate(file, {
+                              onSuccess: (res) => toast.success(`Imported ${res.imported} conversations`),
+                              onError: (err) =>
+                                toast.error(err instanceof ApiError ? err.message : "Could not import file"),
+                            });
+                          }}
+                        />
+                      </label>
                     </Button>
                     <Button
                       variant="destructive"

@@ -6,18 +6,30 @@ export interface ShareResult {
   shared?: boolean;
 }
 
+export interface ShareState {
+  shared: boolean;
+  expiresAt?: string;
+  passwordProtected?: boolean;
+  expired?: boolean;
+}
+
+export interface ShareOptions {
+  expiresInDays?: number;
+  password?: string;
+}
+
 export function useShareState(id: string | null) {
   return useQuery({
     queryKey: ["share", id],
-    queryFn: () => apiFetch<{ shared: boolean }>(`/api/conversations/${id}/shares`),
+    queryFn: () => apiFetch<ShareState>(`/api/conversations/${id}/shares`),
     enabled: id !== null,
   });
 }
 
 export function useShareConversation() {
   return useMutation({
-    mutationFn: (id: string) =>
-      apiFetch<ShareResult>(`/api/conversations/${id}/shares`, { method: "POST" }),
+    mutationFn: ({ id, ...opts }: ShareOptions & { id: string }) =>
+      apiFetch<ShareResult>(`/api/conversations/${id}/shares`, { method: "POST", json: opts }),
   });
 }
 

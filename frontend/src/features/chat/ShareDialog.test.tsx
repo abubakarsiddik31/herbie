@@ -60,4 +60,21 @@ describe("ShareDialog", () => {
     await userEvent.click(screen.getByRole("button", { name: "Revoke link" }));
     expect(await screen.findByRole("button", { name: "Create link" })).toBeInTheDocument();
   });
+
+  it("sends the chosen expiry and password when creating a link", async () => {
+    let body: unknown = null;
+    server.use(
+      http.post("*/api/conversations/:id/shares", async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ token: "tok-9" }, { status: 201 });
+      }),
+    );
+    renderDialog();
+    await screen.findByRole("button", { name: "Create link" });
+    await userEvent.selectOptions(screen.getByRole("combobox"), "7");
+    await userEvent.type(screen.getByLabelText(/Password/), "hunter22");
+    await userEvent.click(screen.getByRole("button", { name: "Create link" }));
+    await screen.findByLabelText("Share link");
+    expect(body).toEqual({ expiresInDays: 7, password: "hunter22" });
+  });
 });

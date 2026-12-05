@@ -194,6 +194,7 @@ type fakeBotAgent struct {
 	lastResolutions map[string]golem.Approval
 	lastHistory     []model.Message
 	lastSystem      string
+	lastNotes       []string
 }
 
 func (f *fakeBotAgent) next() (chat.Outcome, error) {
@@ -212,6 +213,7 @@ func (f *fakeBotAgent) Run(_ context.Context, _ chat.Deps, history []model.Messa
 	f.lastPrompt = prompt
 	f.lastHistory = history
 	f.lastSystem = spec.SystemPrompt
+	f.lastNotes = spec.ContextNotes
 	return f.next()
 }
 
@@ -838,9 +840,11 @@ func TestRunnerCompactsHistory(t *testing.T) {
 	if len(agent.lastHistory) != 1 || agent.lastHistory[0].Content != "older answer 3" {
 		t.Fatalf("agent history not compacted: %+v", agent.lastHistory)
 	}
-	if !strings.Contains(agent.lastSystem, "[Compacted earlier context") ||
-		!strings.Contains(agent.lastSystem, "EARLIER SUMMARY") {
-		t.Fatalf("summary missing from run instructions: %q", agent.lastSystem)
+	notes := strings.Join(agent.lastNotes, "\n")
+	if !strings.Contains(notes, "[Compacted earlier context") ||
+		!strings.Contains(notes, "EARLIER SUMMARY") ||
+		strings.Contains(agent.lastSystem, "EARLIER SUMMARY") {
+		t.Fatalf("summary must ride prompt context, not instructions: notes=%q system=%q", notes, agent.lastSystem)
 	}
 	found := false
 	for _, e := range usage.events {

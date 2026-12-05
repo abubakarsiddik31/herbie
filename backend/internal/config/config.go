@@ -32,6 +32,17 @@ type Config struct {
 	AdminEmails      []string
 	ChatInputRate    float64 // USD per 1M input tokens (fallback rate)
 	ChatOutputRate   float64 // USD per 1M output tokens (fallback rate)
+	// Golem seams (all off / inert by default). ModerationPatterns are
+	// case-insensitive regexes that block a prompt or answer when
+	// ModerationEnabled; ToolSearchThreshold hides non-core tool schemas
+	// behind search_tools once a run registers more tools than this (0 = off);
+	// OpenAIReplayReasoning replays captured reasoning to OpenAI-compatible
+	// endpoints that accept it.
+	ModerationEnabled     bool
+	ModerationPatterns    []string
+	ToolSearchThreshold   int
+	ToolSearchLimit       int
+	OpenAIReplayReasoning bool
 	// TitleModel enables asynchronous conversation auto-titling; empty keeps
 	// the first-message heuristic title.
 	TitleModel string
@@ -453,6 +464,11 @@ func Load() (Config, error) {
 		ChatInputRate:             inputRate,
 		ChatOutputRate:            outputRate,
 		TitleModel:                os.Getenv("TITLE_MODEL"),
+		ModerationEnabled:         envBool("MODERATION_ENABLED", false),
+		ModerationPatterns:        splitList(os.Getenv("MODERATION_BLOCKED_PATTERNS")),
+		ToolSearchThreshold:       envIntOr("TOOL_SEARCH_THRESHOLD", 30),
+		ToolSearchLimit:           envIntOr("TOOL_SEARCH_LIMIT", 0),
+		OpenAIReplayReasoning:     envBool("OPENAI_REPLAY_REASONING", false),
 		MemoryCaptureModel:        os.Getenv("MEMORY_CAPTURE_MODEL"),
 		AllowUserProviderKeys:     envBool("ALLOW_USER_PROVIDER_KEYS", false),
 		AppURL:                    os.Getenv("APP_URL"),
@@ -774,4 +790,15 @@ func loadDotenv(path string) {
 			os.Setenv(k, v)
 		}
 	}
+}
+
+// splitList splits a comma-separated env value, dropping blanks.
+func splitList(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

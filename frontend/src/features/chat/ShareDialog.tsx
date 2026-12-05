@@ -20,12 +20,18 @@ interface Props {
 
 export function ShareDialog({ conversation, onOpenChange }: Props) {
   const [freshToken, setFreshToken] = useState<string | null>(null);
+  const [expiry, setExpiry] = useState("0");
+  const [password, setPassword] = useState("");
   const state = useShareState(conversation?.id ?? null);
   const share = useShareConversation();
   const unshare = useUnshareConversation();
 
   useEffect(() => {
-    if (conversation === null) setFreshToken(null);
+    if (conversation === null) {
+      setFreshToken(null);
+      setPassword("");
+      setExpiry("0");
+    }
   }, [conversation]);
 
   const link = freshToken === null ? null : `${window.location.origin}/s/${freshToken}`;
@@ -42,13 +48,16 @@ export function ShareDialog({ conversation, onOpenChange }: Props) {
 
   function createLink() {
     if (!conversation) return;
-    share.mutate(conversation.id, {
-      onSuccess: (res) => {
-        if (res.token) setFreshToken(res.token);
-        else void state.refetch();
+    share.mutate(
+      { id: conversation.id, expiresInDays: Number(expiry), password: password || undefined },
+      {
+        onSuccess: (res) => {
+          if (res.token) setFreshToken(res.token);
+          else void state.refetch();
+        },
+        onError: () => toast.error("Could not share this conversation"),
       },
-      onError: () => toast.error("Could not share this conversation"),
-    });
+    );
   }
 
   function revoke() {
@@ -63,6 +72,7 @@ export function ShareDialog({ conversation, onOpenChange }: Props) {
   }
 
   const shared = freshToken !== null || state.data?.shared === true;
+  const passwordTooShort = password.length > 0 && password.length < 4;
   const busy = share.isPending || unshare.isPending || state.isLoading;
 
   return (
@@ -86,6 +96,43 @@ export function ShareDialog({ conversation, onOpenChange }: Props) {
               : "Create a public read-only link to this conversation."}
           </p>
         )}
+        {link !== null || state.data?.shared === true ? (
+          <p className="text-xs text-muted-foreground">
+            {state.data?.expired
+              ? "This link has expired. Revoke it to create a new one."
+              : state.data?.expiresAt
+                ? `Expires ${new Date(state.data.expiresAt).toLocaleDateString()}.`
+                : "Never expires."}
+            {state.data?.passwordProtected ? " Password protected." : ""}
+          </p>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="space-y-1 text-xs">
+              <span>Expires</span>
+              <select
+                className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                value={expiry}
+                onChange={(e) => setExpiry(e.target.value)}
+              >
+                <option value="0">Never</option>
+                <option value="1">In 1 day</option>
+                <option value="7">In 7 days</option>
+                <option value="30">In 30 days</option>
+              </select>
+            </label>
+            <label className="space-y-1 text-xs">
+              <span>Password (optional)</span>
+              <Input
+                type="password"
+                autoComplete="new-password"
+                minLength={4}
+                maxLength={72}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
         <DialogFooter>
           {shared && (
             <Button variant="destructive" disabled={busy} onClick={revoke}>
@@ -93,7 +140,7 @@ export function ShareDialog({ conversation, onOpenChange }: Props) {
             </Button>
           )}
           {!shared && (
-            <Button variant="brand" disabled={busy} onClick={createLink}>
+            <Button variant="brand" disabled={busy || passwordTooShort} onClick={createLink}>
               {share.isPending ? "Sharing…" : "Create link"}
             </Button>
           )}

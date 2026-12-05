@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
@@ -22,6 +23,16 @@ const thread = {
 
 const server = setupServer(
   http.get("*/api/shared/good", () => HttpResponse.json(thread)),
+  http.get("*/api/shared/locked", ({ request }) => {
+    const pw = request.headers.get("X-Share-Password");
+    if (!pw) {
+      return HttpResponse.json({ error: { code: "password_required", message: "locked" } }, { status: 403 });
+    }
+    if (pw !== "open-sesame") {
+      return HttpResponse.json({ error: { code: "invalid_password", message: "nope" } }, { status: 403 });
+    }
+    return HttpResponse.json(thread);
+  }),
   http.get("*/api/shared/:token", () =>
     HttpResponse.json({ error: { code: "not_found", message: "gone" } }, { status: 404 }),
   ),
@@ -60,5 +71,18 @@ describe("SharedPage", () => {
     renderShared("bogus");
     expect(await screen.findByText("Link unavailable")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open Herbie" })).toHaveAttribute("href", "/");
+  });
+
+  it("asks for the password, rejects a wrong one, then unlocks", async () => {
+    renderShared("locked");
+    const input = await screen.findByLabelText("Share password");
+    await userEvent.type(input, "wrong");
+    await userEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(await screen.findByText(/Incorrect password/)).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText("Share password"));
+    await userEvent.type(screen.getByLabelText("Share password"), "open-sesame");
+    await userEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(await screen.findByText("Shared thread")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in to fork" })).toBeInTheDocument();
   });
 });

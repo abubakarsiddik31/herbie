@@ -34,6 +34,8 @@ interface Props {
   activeConversation: Conversation | undefined;
   onNewChat: () => void;
   onExport: () => void;
+  onExportJson?: () => void;
+  onExportPdf?: () => void;
   onShare: () => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
@@ -58,6 +60,8 @@ export function CommandPalette({
   activeConversation,
   onNewChat,
   onExport,
+  onExportJson,
+  onExportPdf,
   onShare,
   onOpenSettings,
   onOpenShortcuts,
@@ -128,6 +132,12 @@ export function CommandPalette({
           icon: Download,
           run: onExport,
         },
+        ...(onExportJson
+          ? [{ id: "export-chat-json", category: "Actions" as const, title: "Export conversation as JSON", icon: Download, run: onExportJson }]
+          : []),
+        ...(onExportPdf
+          ? [{ id: "export-chat-pdf", category: "Actions" as const, title: "Export conversation as PDF (print)", icon: Download, run: onExportPdf }]
+          : []),
         {
           id: "share-chat",
           category: "Actions",
@@ -219,6 +229,8 @@ export function CommandPalette({
     conversations,
     navigate,
     onExport,
+    onExportJson,
+    onExportPdf,
     onNewChat,
     onOpenPromptLibrary,
     onOpenSettings,

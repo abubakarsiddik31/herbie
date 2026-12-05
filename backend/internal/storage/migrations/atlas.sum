@@ -1,4 +1,4 @@
-h1:fw+eZF/s0/n3B92JTyuRRTBkTc/I2UiHH8MnqjlpgDM=
+h1:QIqTLsIeVPSgPRL1Eozf/GM7E0l0G4D1kiqC5vJKcus=
 00001_init.sql h1:JzcSZ+hS8j4FBAEasJFC0KyqFe8QRjnFIzvK0l53Y8c=
 20260831070441_add_user_tools.sql h1:n33/K0eZGdHtRI+bx6ZatvlLEfNacVO1BPCCAkewmAE=
 20260831144933_pending_call_surrogate_id.sql h1:5IOIo7ZQte1f++QNHqs1eJrsPbsQdLaoi1kE0JyxefQ=
@@ -38,4 +38,5 @@ h1:fw+eZF/s0/n3B92JTyuRRTBkTc/I2UiHH8MnqjlpgDM=
 20261205110000_rag_reliability.sql h1:Cr1ZefEPEyXj7FlQpBmE720Qii4CflzyhPWIGxGOgHg=
 20261205130000_admin_settings.sql h1:sky6GuSF/pRj48ccMDsFE83BLGzvb16VvHqNbIWlAtk=
 20261205135000_memory_lifecycle.sql h1:0dllOCV+qxN2+7irSZoZ3YwJn4OEUzZKKbW2Z9k+lmw=
-20261205160000_conversation_attachments.sql h1:Y7a7NijlvnEp0UkInNhULGiCU9nWSEKAJ8baC2MwHoc=
+20261205140000_share_expiry_password.sql h1:E2vQMtba1chvJLAONtEg7tLMOMhCgpWN5JH6HfQfhho=
+20261205160000_conversation_attachments.sql h1:EcdjTfpvrbclDp6e5RzQTgqy0V6tFi6C5bgR2WC17G0=
