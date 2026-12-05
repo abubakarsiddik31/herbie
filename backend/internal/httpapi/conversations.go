@@ -284,15 +284,18 @@ type usageDTO struct {
 }
 
 type msgDTO struct {
-	ID        string           `json:"id"`
-	Role      string           `json:"role"`
-	Content   string           `json:"content"`
-	Truncated bool             `json:"truncated"`
-	CreatedAt string           `json:"createdAt"`
-	Usage     *usageDTO        `json:"usage,omitempty"`
-	Images    []imageDTO       `json:"images,omitempty"`
-	Sources   *json.RawMessage `json:"sources,omitempty"`
-	Branch    *branchDTO       `json:"branch,omitempty"`
+	ID        string     `json:"id"`
+	Role      string     `json:"role"`
+	Content   string     `json:"content"`
+	Truncated bool       `json:"truncated"`
+	CreatedAt string     `json:"createdAt"`
+	Usage     *usageDTO  `json:"usage,omitempty"`
+	Images    []imageDTO `json:"images,omitempty"`
+	// GeneratedImages are gallery images the run created before this answer;
+	// the client fetches each through /api/images/{id}/content.
+	GeneratedImages []generatedImageRef `json:"generatedImages,omitempty"`
+	Sources         *json.RawMessage    `json:"sources,omitempty"`
+	Branch          *branchDTO          `json:"branch,omitempty"`
 	// ReplyToID/QuoteText carry the user's reply context; the snapshot is
 	// server-stored. Feedback is private (the owner's thumbs rating) and is
 	// never rendered in shared transcripts.
@@ -474,13 +477,17 @@ func transcriptMessages(msgs []storage.Message, leafID string, privateView bool,
 				}
 			}
 		}
+		var generated []generatedImageRef
+		if privateView && m.Role == string(model.RoleAssistant) {
+			generated = generatedImagesIn(pendingToolContents)
+		}
 		if m.Role == string(model.RoleAssistant) || m.Role == string(model.RoleUser) {
 			pendingToolContents = nil
 		}
 		row := msgDTO{
 			ID: m.ID, Role: m.Role, Content: m.Content, Truncated: m.Truncated,
 			CreatedAt: m.CreatedAt.UTC().Format(timeRFC3339), Usage: usage,
-			Images: imagesOf(m.Data), Sources: sources, Branch: branches[i],
+			Images: imagesOf(m.Data), GeneratedImages: generated, Sources: sources, Branch: branches[i],
 			ReplyToID: m.ReplyToID, QuoteText: m.QuoteText,
 		}
 		if privateView {
@@ -519,6 +526,27 @@ func storedSources(raw []byte) *json.RawMessage {
 	}
 	out := json.RawMessage(raw)
 	return &out
+}
+
+// generatedImageRef names one gallery image on a transcript row.
+type generatedImageRef struct {
+	ID string `json:"id"`
+}
+
+// generatedImagesIn extracts the gallery images tagged in a turn's tool
+// results, in order.
+func generatedImagesIn(toolContents []string) []generatedImageRef {
+	var out []generatedImageRef
+	seen := map[string]bool{}
+	for _, c := range toolContents {
+		for _, id := range chat.ImageIDsIn(c) {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, generatedImageRef{ID: id})
+			}
+		}
+	}
+	return out
 }
 
 // imageDTO is one stored image attachment, served as a data URL.
@@ -679,6 +707,7 @@ func (s *Server) handleArchiveConversation(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFrom(r.Context())
 	s.purgeConversationDocs(r.Context(), r.PathValue("id"), userID)
+	s.purgeImageObjects(r.Context(), userID, r.PathValue("id"), "")
 	if err := s.deps.Convos.Delete(r.Context(), r.PathValue("id"), userID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "conversation not found")

@@ -535,6 +535,7 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 		ReadDoc:        s.readDocDeps(userID, projectID, convID, sources, sourcesMu),
 		RecordSearch:   s.recordSearchFunc(userID, convID),
 		AddWebSources:  s.webSourcesDeps(sources, sourcesMu),
+		Images:         s.imageOps(userID, convID, projectID),
 	}
 	if bot != nil {
 		botID = &bot.ID
@@ -840,6 +841,7 @@ func (s *Server) userTools(ctx context.Context, userID string, ragEnabled bool, 
 	if s.deps.Memories != nil {
 		tools = append(tools, chat.RememberTool())
 	}
+	tools = append(tools, s.imageTools(ctx, userID)...)
 	if bot != nil && s.deps.BotFiles != nil {
 		fs := botFSAdapter{fs: s.deps.BotFiles, userID: userID}
 		tools = append(tools,
@@ -1577,7 +1579,7 @@ func (s *Server) persistRunMessages(ctx context.Context, userID, convID, modelSt
 		}
 		row := storage.Message{
 			ConversationID: convID, UserID: userID, ParentID: parent,
-			Role: string(m.Role), Content: m.Content, Data: mustJSON(m),
+			Role: string(m.Role), Content: m.Content, Data: mustJSON(withoutToolParts(m)),
 			Truncated: truncated,
 		}
 		if i == lastAssistant {
@@ -1607,6 +1609,18 @@ func (s *Server) persistRunMessages(ctx context.Context, userID, convID, modelSt
 		}
 	}
 	return res, nil
+}
+
+// withoutToolParts drops the media a tool attached to its result (generated
+// images) from the stored copy: the bytes live in the object store, the
+// result text keeps the image ID, and later turns re-attach pixels through
+// view_image instead of replaying them in every request.
+func withoutToolParts(m model.Message) model.Message {
+	if m.Role != model.RoleTool || len(m.Parts) == 0 {
+		return m
+	}
+	m.Parts = nil
+	return m
 }
 
 func cloneMessage(m model.Message) model.Message {
