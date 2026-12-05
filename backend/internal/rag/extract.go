@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/abubakarsiddik31/golem/docextract"
+	"github.com/abubakarsiddik31/golem/model"
 	"github.com/abubakarsiddik31/golem/pdfextract"
 )
 
@@ -22,6 +23,18 @@ type Section struct {
 	Heading string
 	Page    int
 	Text    string
+	// OCR marks a section transcribed by the OCR engine rather than read from
+	// a text layer.
+	OCR bool
+}
+
+// ExtractInfo reports how a PDF's pages were read: OCRPages were transcribed
+// by the OCR engine, Unreadable pages are scans no engine read (OCR is off or
+// failed). OCRUsage is what the engine spent, for the ledger.
+type ExtractInfo struct {
+	OCRPages   []int
+	Unreadable int
+	OCRUsage   model.Usage
 }
 
 // EstTokens approximates token count at 4 chars per token, matching the
@@ -42,23 +55,32 @@ func ExtractSections(mime string, r io.Reader) ([]Section, error) {
 
 // ExtractSectionsWithFilename pulls headed spans out of an upload using filename and MIME hints.
 func ExtractSectionsWithFilename(mime, filename string, r io.Reader) ([]Section, error) {
+	secs, _, err := ExtractSectionsOCR(mime, filename, r, nil)
+	return secs, err
+}
+
+// ExtractSectionsOCR is ExtractSectionsWithFilename with an optional OCR
+// engine for scanned PDF pages. A nil engine leaves scanned pages empty and
+// counts them in ExtractInfo.Unreadable.
+func ExtractSectionsOCR(mime, filename string, r io.Reader, ocr pdfextract.OCREngine) ([]Section, ExtractInfo, error) {
+	var info ExtractInfo
 	buf, err := io.ReadAll(r)
 	if err != nil {
-		return nil, fmt.Errorf("read document: %w", err)
+		return nil, info, fmt.Errorf("read document: %w", err)
 	}
 	if len(buf) == 0 {
-		return nil, nil
+		return nil, info, nil
 	}
 
 	format := resolveFormat(buf, filename, mime)
 	var secs []Section
 	switch format {
 	case docextract.FormatPDF:
-		secs, err = pdfSections(buf)
+		secs, info, err = pdfSections(buf, ocr)
 	case docextract.FormatDocx, docextract.FormatXlsx, docextract.FormatPptx, docextract.FormatCSV, docextract.FormatTSV:
 		doc, err := docextract.ExtractBytes(context.Background(), buf, filenameForFormat(filename, format), docextract.Options{})
 		if err != nil {
-			return nil, fmt.Errorf("extract %s: %w", format, err)
+			return nil, info, fmt.Errorf("extract %s: %w", format, err)
 		}
 		secs = markdownSections(doc.Content)
 	case docextract.FormatMarkdown:
@@ -66,16 +88,16 @@ func ExtractSectionsWithFilename(mime, filename string, r io.Reader) ([]Section,
 	case docextract.FormatText:
 		secs = []Section{{Text: string(buf)}}
 	default:
-		return nil, fmt.Errorf("unsupported mime %q", mime)
+		return nil, info, fmt.Errorf("unsupported mime %q", mime)
 	}
 	if err != nil {
-		return nil, err
+		return nil, info, err
 	}
 	for i := range secs {
 		secs[i].Text = cleanExtractedText(secs[i].Text)
 		secs[i].Heading = cleanExtractedText(secs[i].Heading)
 	}
-	return secs, nil
+	return secs, info, nil
 }
 
 func cleanExtractedText(s string) string {
@@ -191,35 +213,48 @@ func filenameForFormat(filename string, format docextract.Format) string {
 	}
 }
 
-func pdfSections(buf []byte) ([]Section, error) {
-	doc, err := pdfextract.ExtractBytes(context.Background(), buf, pdfextract.Options{})
+func pdfSections(buf []byte, ocr pdfextract.OCREngine) ([]Section, ExtractInfo, error) {
+	var info ExtractInfo
+	doc, err := pdfextract.ExtractBytes(context.Background(), buf, pdfextract.Options{OCREngine: ocr, DisableOCR: ocr == nil})
 	if err != nil {
-		return nil, fmt.Errorf("open pdf: %w", err)
+		return nil, info, fmt.Errorf("open pdf: %w", err)
 	}
+	info.OCRUsage = doc.Usage
 	var out []Section
 	for _, p := range doc.Pages {
 		trimmed := strings.TrimSpace(p.Markdown)
+		viaOCR := p.Source == pdfextract.PageSourceOCR || p.Source == pdfextract.PageSourceHybrid
+		// golem renders an unread scan as a placeholder line, which must
+		// never be indexed as if it were the page's text.
+		if p.IsScanned && p.Source == pdfextract.PageSourceEmpty {
+			info.Unreadable++
+			continue
+		}
 		if trimmed == "" {
 			continue
 		}
+		if viaOCR {
+			info.OCRPages = append(info.OCRPages, p.Index+1)
+		}
 		secs := markdownSections(trimmed)
 		if len(secs) == 0 {
-			out = append(out, Section{Page: p.Index + 1, Text: trimmed})
+			out = append(out, Section{Page: p.Index + 1, Text: trimmed, OCR: viaOCR})
 		} else {
 			for i := range secs {
 				secs[i].Page = p.Index + 1
+				secs[i].OCR = viaOCR
 				out = append(out, secs[i])
 			}
 		}
 	}
-	if len(out) == 0 && strings.TrimSpace(doc.Markdown) != "" {
+	if len(out) == 0 && info.Unreadable == 0 && strings.TrimSpace(doc.Markdown) != "" {
 		secs := markdownSections(strings.TrimSpace(doc.Markdown))
 		for i := range secs {
 			secs[i].Page = 1
 			out = append(out, secs[i])
 		}
 	}
-	return out, nil
+	return out, info, nil
 }
 
 func markdownSections(text string) []Section {

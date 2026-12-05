@@ -163,11 +163,14 @@ type RAGConfig struct {
 	IngestWorkers      int
 	IngestBackoffBase  time.Duration
 
-	RetrievalAlpha          float64
-	RetrieveMult            int
-	MaxCandidates           int
-	RerankEnabled           bool
-	RerankModel             string
+	RetrievalAlpha float64
+	RetrieveMult   int
+	MaxCandidates  int
+	RerankEnabled  bool
+	RerankModel    string
+	// OCRModel is the vision model that transcribes scanned PDF pages. Empty
+	// (the default) turns OCR off.
+	OCRModel                string
 	ChunkTargetTokens       int
 	ChunkOverlapTokens      int
 	ExpandBefore            int
@@ -547,6 +550,7 @@ func Load() (Config, error) {
 			MaxCandidates:           maxCand,
 			RerankEnabled:           envBool("RERANK_ENABLED", true),
 			RerankModel:             env("RERANK_MODEL", "gemini-2.5-flash"),
+			OCRModel:                os.Getenv("OCR_MODEL"),
 			ChunkTargetTokens:       chunkTarget,
 			ChunkOverlapTokens:      chunkOverlap,
 			ExpandBefore:            envIntOr("EXPAND_BEFORE", 1),

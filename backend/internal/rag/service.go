@@ -3,12 +3,15 @@ package rag
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"path"
 	"strings"
 	"sync"
+
+	"github.com/abubakarsiddik31/golem/pdfextract"
 )
 
 // Scored pairs a chunk with its retrieval score (hybrid BM25+vector).
@@ -102,6 +105,9 @@ type UsageReport struct {
 type EmbedUsage struct {
 	InputTokens int
 	Estimated   bool
+	// OCRIn/OCROut are the vision-model tokens spent transcribing scanned
+	// pages; zero when no page was OCR'd.
+	OCRIn, OCROut int
 }
 
 // Service is the RAG vertical: ingest (extract → chunk → embed → index)
@@ -114,6 +120,7 @@ type Service struct {
 	objects ObjectStore
 
 	ranker       *Ranker
+	ocr          pdfextract.OCREngine
 	searchCfg    SearchConfig
 	chunkTarget  int
 	chunkOverlap int
@@ -134,6 +141,14 @@ func NewService(embed *Embedder, vs VectorStore, objects ObjectStore) *Service {
 // reranking (hybrid order is trimmed to TopK).
 func (s *Service) WithRanker(r *Ranker) *Service {
 	s.ranker = r
+	return s
+}
+
+// WithOCR attaches the engine that transcribes scanned PDF pages. Nil (the
+// default) keeps OCR off: scanned pages are skipped and a document with no
+// readable text fails with a message naming OCR as the missing piece.
+func (s *Service) WithOCR(e pdfextract.OCREngine) *Service {
+	s.ocr = e
 	return s
 }
 
@@ -194,9 +209,11 @@ func (s *Service) IngestStored(ctx context.Context, key, userID, documentID, doc
 // paid for. Extraction failures are permanent; provider and index failures
 // are left retryable.
 func (s *Service) index(ctx context.Context, key, userID, documentID, docTitle, mime string, content []byte) (int, EmbedUsage, error) {
-	sections, err := ExtractSectionsWithFilename(mime, docTitle, bytes.NewReader(content))
+	sections, info, err := ExtractSectionsOCR(mime, docTitle, bytes.NewReader(content), s.ocr)
+	var usage EmbedUsage
+	usage.OCRIn, usage.OCROut = info.OCRUsage.InputTokens, info.OCRUsage.OutputTokens
 	if err != nil {
-		return 0, EmbedUsage{}, permanent(fmt.Errorf("extract text: %w", err))
+		return 0, usage, permanent(fmt.Errorf("extract text: %w", err))
 	}
 	hasText := false
 	for _, sec := range sections {
@@ -206,17 +223,21 @@ func (s *Service) index(ctx context.Context, key, userID, documentID, docTitle, 
 		}
 	}
 	if !hasText {
-		return 0, EmbedUsage{}, permanent(fmt.Errorf("no text extracted from %q", docTitle))
+		if info.Unreadable > 0 {
+			return 0, usage, permanent(fmt.Errorf("%q is a scanned PDF (%d pages without a text layer) and OCR is unavailable: set OCR_MODEL to a vision model to index scans", docTitle, info.Unreadable))
+		}
+		return 0, usage, permanent(fmt.Errorf("no text extracted from %q", docTitle))
 	}
 	chunks := ChunkSections(documentID, docTitle, sections, s.chunkTarget, s.chunkOverlap)
 	if len(chunks) == 0 {
-		return 0, EmbedUsage{}, permanent(fmt.Errorf("no chunks produced from %q", docTitle))
+		return 0, usage, permanent(fmt.Errorf("no chunks produced from %q", docTitle))
 	}
 	res, err := s.embed.EmbedDocuments(ctx, chunkTexts(chunks))
 	if err != nil {
-		return 0, EmbedUsage{}, fmt.Errorf("embed chunks: %w", err)
+		return 0, usage, fmt.Errorf("embed chunks: %w", err)
 	}
-	usage := embedUsage(res.Usage.InputTokens, strings.Join(chunkTexts(chunks), ""))
+	eu := embedUsage(res.Usage.InputTokens, strings.Join(chunkTexts(chunks), ""))
+	usage.InputTokens, usage.Estimated = eu.InputTokens, eu.Estimated
 	if err := s.vs.DeleteDocument(ctx, documentID); err != nil {
 		return 0, usage, fmt.Errorf("clear stale vectors: %w", err)
 	}
@@ -224,10 +245,24 @@ func (s *Service) index(ctx context.Context, key, userID, documentID, docTitle, 
 		return 0, usage, fmt.Errorf("index chunks: %w", err)
 	}
 
-	// The parsed markdown is a best-effort cache: the content endpoint
-	// regenerates it on demand, so a failure here must not fail the document.
-	if parsedText, err := ExtractTextWithFilename(mime, docTitle, bytes.NewReader(content)); err == nil && parsedText != "" {
+	// The parsed markdown and per-page text are best-effort caches: the
+	// content endpoint regenerates the former on demand, and the page preview
+	// falls back to re-extraction, so a failure here must not fail the
+	// document. OCR'd text is only recoverable from these caches (rerunning
+	// OCR costs money), so build both from the sections just read.
+	parsedText := ""
+	if len(info.OCRPages) > 0 {
+		parsedText = sectionsMarkdown(sections)
+	} else if t, err := ExtractTextWithFilename(mime, docTitle, bytes.NewReader(content)); err == nil {
+		parsedText = t
+	}
+	if parsedText != "" {
 		_ = s.objects.Put(ctx, ParsedObjectKey(key), "text/markdown", strings.NewReader(parsedText), int64(len(parsedText)))
+	}
+	if pages := BuildPages(sections); len(pages) > 0 {
+		if raw, err := json.Marshal(pages); err == nil {
+			_ = s.objects.Put(ctx, PagesObjectKey(key), "application/json", bytes.NewReader(raw), int64(len(raw)))
+		}
 	}
 	return len(chunks), usage, nil
 }
@@ -409,4 +444,14 @@ func ParsedObjectKey(args ...string) string {
 		return args[0] + "/" + args[1] + "/parsed.md"
 	}
 	return "parsed.md"
+}
+
+// PagesObjectKey is where the per-page text of a paged document (PDF) is
+// cached, next to the original.
+func PagesObjectKey(objectKey string) string {
+	dir := path.Dir(objectKey)
+	if dir == "." || dir == "" {
+		return "pages.json"
+	}
+	return dir + "/pages.json"
 }

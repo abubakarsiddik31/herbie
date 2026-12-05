@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -379,6 +380,75 @@ func (s *Server) handleGetDocumentContent(w http.ResponseWriter, r *http.Request
 		"chunkCount": doc.ChunkCount,
 		"createdAt":  doc.CreatedAt.UTC().Format(timeRFC3339),
 		"text":       text,
+	})
+}
+
+// handleGetDocumentPage serves the text of one page of a paged document so a
+// citation can show what it points at. It reads the per-page cache written at
+// ingest (which holds OCR'd text); documents ingested before that cache existed
+// fall back to re-reading the text layer of the original.
+func (s *Server) handleGetDocumentPage(w http.ResponseWriter, r *http.Request) {
+	if s.ragDisabled() {
+		writeError(w, http.StatusServiceUnavailable, "rag_disabled", "documents require RAG_ENABLED=true and the rag compose profile")
+		return
+	}
+	userID, ok := userIDFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
+		return
+	}
+	n, err := strconv.Atoi(r.PathValue("page"))
+	if err != nil || n < 1 {
+		writeError(w, http.StatusBadRequest, "bad_request", "page must be a positive integer")
+		return
+	}
+	doc, err := s.deps.Docs.Get(r.Context(), r.PathValue("id"), userID)
+	if errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "document not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not load document")
+		return
+	}
+	if s.deps.Objects == nil || doc.ObjectKey == "" {
+		writeError(w, http.StatusNotFound, "not_found", "page not found")
+		return
+	}
+
+	var pages []rag.PageText
+	if obj, err := s.deps.Objects.Get(r.Context(), rag.PagesObjectKey(doc.ObjectKey)); err == nil && obj != nil {
+		b, readErr := io.ReadAll(obj)
+		_ = obj.Close()
+		if readErr == nil {
+			_ = json.Unmarshal(b, &pages)
+		}
+	}
+	if len(pages) == 0 {
+		if obj, err := s.deps.Objects.Get(r.Context(), doc.ObjectKey); err == nil && obj != nil {
+			secs, _, exErr := rag.ExtractSectionsOCR(doc.Mime, doc.Filename, obj, nil)
+			_ = obj.Close()
+			if exErr == nil {
+				pages = rag.BuildPages(secs)
+			}
+		}
+	}
+	page, found := rag.FindPage(pages, n)
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", "page not found")
+		return
+	}
+	pageCount := 0
+	for _, p := range pages {
+		pageCount = max(pageCount, p.Page)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"documentId": doc.ID,
+		"filename":   doc.Filename,
+		"page":       page.Page,
+		"pageCount":  pageCount,
+		"text":       page.Text,
+		"ocr":        page.OCR,
 	})
 }
 

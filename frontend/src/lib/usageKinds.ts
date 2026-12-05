@@ -3,6 +3,7 @@
 const KINDS: Record<string, { label: string; description: string }> = {
   chat: { label: "Chat", description: "Model generations" },
   embedding: { label: "Embedding", description: "Query and document embeddings" },
+  ocr: { label: "OCR", description: "Scanned PDF page transcription" },
   rerank: { label: "Rerank", description: "LLM re-ordering of retrieved chunks" },
   compaction: { label: "Compaction", description: "History summarization" },
   title: { label: "Title", description: "Conversation title generation" },

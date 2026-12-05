@@ -151,7 +151,7 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	chunks, usage, ierr := w.idx.IngestStored(ctx, doc.ObjectKey, doc.UserID, doc.ID, doc.Filename, doc.Mime)
-	if w.usage != nil && usage.InputTokens > 0 {
+	if w.usage != nil && (usage.InputTokens > 0 || usage.OCRIn > 0 || usage.OCROut > 0) {
 		w.usage(ctx, *doc, usage)
 	}
 	// Finish with a context that survives shutdown so a claimed document is

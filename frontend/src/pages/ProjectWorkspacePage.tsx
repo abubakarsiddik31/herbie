@@ -63,6 +63,7 @@ import { useDeleteMessage } from "@/features/chat/useConversations";
 import { AppConnectCard } from "@/features/chat/AppConnectCard";
 import { extractAppConnectProviders } from "@/features/chat/useChatApps";
 import { ParsedFileViewerDialog } from "@/features/documents/ParsedFileViewerDialog";
+import { SourcePreviewDialog } from "@/features/documents/SourcePreviewDialog";
 import { useRetryDocument } from "@/features/documents/useDocuments";
 import {
   useProject,
@@ -156,6 +157,8 @@ export function ProjectWorkspacePage() {
   const [viewingFile, setViewingFile] = useState<{
     title: string;
     documentId?: string | null;
+    /** Cited page: opens the page preview instead of the whole document. */
+    page?: number;
     content?: string | null;
     sizeBytes?: number;
     status?: string;
@@ -671,7 +674,7 @@ export function ProjectWorkspacePage() {
                                                 if (url) {
                                                   window.open(url, "_blank", "noopener,noreferrer");
                                                 } else if (s.documentId) {
-                                                  setViewingFile({ title: s.title, documentId: s.documentId });
+                                                  setViewingFile({ title: s.title, documentId: s.documentId, page: s.page > 0 ? s.page : undefined });
                                                 }
                                               }
                                             },
@@ -1103,8 +1106,20 @@ export function ProjectWorkspacePage() {
         </DialogContent>
       </Dialog>
 
+      {viewingFile?.documentId && viewingFile.page ? (
+        <SourcePreviewDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setViewingFile(null);
+          }}
+          title={viewingFile.title}
+          documentId={viewingFile.documentId}
+          page={viewingFile.page}
+          onOpenDocument={() => setViewingFile({ title: viewingFile.title, documentId: viewingFile.documentId })}
+        />
+      ) : null}
       <ParsedFileViewerDialog
-        open={Boolean(viewingFile)}
+        open={Boolean(viewingFile) && !viewingFile?.page}
         onOpenChange={(open) => {
           if (!open) setViewingFile(null);
         }}

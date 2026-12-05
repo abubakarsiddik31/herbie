@@ -82,8 +82,12 @@ type fakeObjects struct {
 	data    map[string][]byte
 }
 
-func (f *fakeObjects) Put(_ context.Context, key, _ string, _ io.Reader, _ int64) error {
+func (f *fakeObjects) Put(_ context.Context, key, _ string, r io.Reader, _ int64) error {
 	f.puts = append(f.puts, key)
+	if f.data == nil {
+		f.data = map[string][]byte{}
+	}
+	f.data[key], _ = io.ReadAll(r)
 	return nil
 }
 

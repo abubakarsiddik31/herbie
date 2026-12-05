@@ -31,6 +31,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/weaviate"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
+	"github.com/abubakarsiddik31/golem/pdfextract"
 )
 
 // version is stamped into trace resources; override with -ldflags "-X main.version=...".
@@ -201,6 +202,16 @@ func main() {
 				svc.WithRanker(rag.NewRanker(client, cfg.RAG.RerankModel))
 			}
 		}
+		if cfg.RAG.OCRModel != "" {
+			if client, err := registry.Resolve(chat.RunSpec{Model: cfg.RAG.OCRModel}); err != nil {
+				log.Warn("ocr disabled: model unresolvable", "model", cfg.RAG.OCRModel, "err", err)
+			} else if eng, err := pdfextract.NewModelOCR(client); err != nil {
+				log.Warn("ocr disabled", "err", err)
+			} else {
+				svc.WithOCR(eng)
+				log.Info("ocr enabled", "model", cfg.RAG.OCRModel)
+			}
+		}
 		ragSearch = func(ctx context.Context, userID, query string, k int, docIDs []string) ([]rag.Scored, rag.UsageReport, error) {
 			return svc.Search(ctx, userID, query, rag.SearchOptions{TopK: k, DocIDs: docIDs})
 		}
@@ -209,6 +220,16 @@ func main() {
 			usageStore := storage.NewUsage(pool)
 			worker := ingest.NewWorker(docStore, svc, func(ctx context.Context, doc storage.Document, u rag.EmbedUsage) {
 				id := doc.ID
+				if u.OCRIn > 0 || u.OCROut > 0 {
+					_ = usageStore.Add(ctx, storage.UsageEvent{
+						UserID: doc.UserID, Kind: "ocr", Model: cfg.RAG.OCRModel, DocumentID: &id,
+						InputTokens: u.OCRIn, OutputTokens: u.OCROut,
+						CostMicros: rates.RatesFor(cfg.RAG.OCRModel).ChatCostMicros(u.OCRIn, u.OCROut),
+					})
+				}
+				if u.InputTokens == 0 {
+					return
+				}
 				_ = usageStore.Add(ctx, storage.UsageEvent{
 					UserID: doc.UserID, Kind: "embedding", Model: cfg.RAG.EmbeddingModel, DocumentID: &id,
 					InputTokens: u.InputTokens, Estimated: u.Estimated,
