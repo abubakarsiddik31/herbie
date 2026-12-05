@@ -82,8 +82,10 @@ type ServerDeps struct {
 	Compactor *chat.Compactor
 	// The retrieval stack's collaborators for the documents API. All nil
 	// when RAG is disabled.
-	RAG        RagRunner
-	Docs       DocStore
+	RAG  RagRunner
+	Docs DocStore
+	// IngestWake nudges the ingestion worker after an upload or retry. Optional.
+	IngestWake func()
 	Projects   ProjectStore
 	Workflows  WorkflowStore
 	MCPServers MCPServerStore
@@ -279,6 +281,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("GET /api/usage/budget", s.handleUsageBudget)
 	authed.HandleFunc("POST /api/documents", s.handleUploadDocument)
 	authed.HandleFunc("GET /api/documents", s.handleListDocuments)
+	authed.HandleFunc("POST /api/documents/{id}/retry", s.handleRetryDocument)
 	authed.HandleFunc("GET /api/documents/{id}/content", s.handleGetDocumentContent)
 	authed.HandleFunc("DELETE /api/documents/{id}", s.handleDeleteDocument)
 	authed.HandleFunc("POST /api/extract-text", s.handleExtractText)

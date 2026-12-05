@@ -262,6 +262,43 @@ func (c *Client) documentChunkIDs(ctx context.Context, documentID string) ([]str
 	return ids, nil
 }
 
+// maxAggregateGroups caps ListDocumentIDs to Weaviate's default
+// QUERY_MAXIMUM_RESULTS so the query never trips the server limit.
+const maxAggregateGroups = 10000
+
+// ListDocumentIDs returns the distinct document_id values that have chunks in
+// the index. The orphan sweeper compares them against the documents table.
+// It satisfies the optional DocumentLister the sweeper type-asserts for.
+func (c *Client) ListDocumentIDs(ctx context.Context) ([]string, error) {
+	gql := fmt.Sprintf(`{Aggregate{%s(groupBy:"document_id",limit:%d){groupedBy{value}}}}`, collection, maxAggregateGroups)
+	var payload struct {
+		Data struct {
+			Aggregate map[string][]struct {
+				GroupedBy struct {
+					Value string `json:"value"`
+				} `json:"groupedBy"`
+			}
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := c.post(ctx, "/v1/graphql", map[string]any{"query": gql}, &payload); err != nil {
+		return nil, fmt.Errorf("weaviate list documents: %w", err)
+	}
+	if len(payload.Errors) > 0 {
+		return nil, fmt.Errorf("weaviate list documents: %s", payload.Errors[0].Message)
+	}
+	groups := payload.Data.Aggregate[collection]
+	ids := make([]string, 0, len(groups))
+	for _, g := range groups {
+		if g.GroupedBy.Value != "" {
+			ids = append(ids, g.GroupedBy.Value)
+		}
+	}
+	return ids, nil
+}
+
 // HybridSearch runs a BM25+vector hybrid query scoped to one user's
 // chunks and returns up to limit scored hits. Alpha blends BM25 and
 // vector search; an empty docIDs filters nothing (all user documents).

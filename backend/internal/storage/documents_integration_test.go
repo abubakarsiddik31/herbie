@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestDocumentsCRUD(t *testing.T) {
@@ -34,7 +36,7 @@ func TestDocumentsCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if d.Status != "processing" || d.ChunkCount != 0 {
+	if d.Status != "pending" || d.ChunkCount != 0 || d.Attempts != 0 {
 		t.Fatalf("defaults not applied: %+v", d)
 	}
 
@@ -43,7 +45,7 @@ func TestDocumentsCRUD(t *testing.T) {
 		t.Fatalf("get: %v %+v", err, got)
 	}
 
-	if err := repo.SetStatus(ctx, d.ID, user.ID, "ready", "", 7); err != nil {
+	if err := setDocStatus(ctx, pool, d.ID, "ready", "", 7); err != nil {
 		t.Fatalf("set status: %v", err)
 	}
 	got, _ = repo.Get(ctx, d.ID, user.ID)
@@ -51,7 +53,7 @@ func TestDocumentsCRUD(t *testing.T) {
 		t.Fatalf("ready row: %+v", got)
 	}
 
-	if err := repo.SetStatus(ctx, d.ID, user.ID, "failed", "boom", 0); err != nil {
+	if err := setDocStatus(ctx, pool, d.ID, "failed", "boom", 0); err != nil {
 		t.Fatalf("set failed: %v", err)
 	}
 	got, _ = repo.Get(ctx, d.ID, user.ID)
@@ -115,8 +117,8 @@ func TestReadyIDsByProjectScopesAndFiltersStatus(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create doc %d: %v", n, err)
 		}
-		if status != "processing" {
-			if err := repo.SetStatus(ctx, d.ID, user.ID, status, "", 1); err != nil {
+		if status != "pending" {
+			if err := setDocStatus(ctx, pool, d.ID, status, "", 1); err != nil {
 				t.Fatalf("set status %d: %v", n, err)
 			}
 		}
@@ -124,6 +126,7 @@ func TestReadyIDsByProjectScopesAndFiltersStatus(t *testing.T) {
 	}
 	ready := mk(&p1.ID, "ready")
 	mk(&p1.ID, "processing")
+	mk(&p1.ID, "pending")
 	mk(&p1.ID, "failed")
 	mk(&p2.ID, "ready")
 	mk(nil, "ready")
@@ -156,7 +159,7 @@ func TestReadyIDsByProjectScopesAndFiltersStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create other doc: %v", err)
 	}
-	if err := repo.SetStatus(ctx, otherDoc.ID, other.ID, "ready", "", 1); err != nil {
+	if err := setDocStatus(ctx, pool, otherDoc.ID, "ready", "", 1); err != nil {
 		t.Fatalf("ready other doc: %v", err)
 	}
 	if got, err := repo.ReadyIDsByProject(ctx, p3.ID, other.ID); err != nil || len(got) != 1 || got[0] != otherDoc.ID {
@@ -165,4 +168,11 @@ func TestReadyIDsByProjectScopesAndFiltersStatus(t *testing.T) {
 	if cross, err := repo.ReadyIDsByProject(ctx, p1.ID, other.ID); err != nil || len(cross) != 0 {
 		t.Fatalf("cross-user ids = %v err=%v", cross, err)
 	}
+}
+
+func setDocStatus(ctx context.Context, pool *pgxpool.Pool, id, status, errMsg string, chunks int) error {
+	_, err := pool.Exec(ctx,
+		`UPDATE documents SET status = $2, error = NULLIF($3, ''), chunk_count = $4 WHERE id = $1`,
+		id, status, errMsg, chunks)
+	return err
 }

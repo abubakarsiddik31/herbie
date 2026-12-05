@@ -271,48 +271,11 @@ func (s *Server) handleUploadProjectFile(w http.ResponseWriter, r *http.Request)
 	}
 
 	docID := uuid.NewString()
-	objectKey := rag.ProjectObjectKey(userID, projectID, docID, header.Filename)
-	doc, err := s.deps.Docs.Create(r.Context(), storage.Document{
-		ID:         docID,
-		UserID:     userID,
-		ProjectID:  &projectID,
-		ObjectKey:  objectKey,
-		Filename:   header.Filename,
-		Mime:       mime,
-		SizeBytes:  int64(len(content)),
-		Status:     "processing",
-		ChunkCount: 0,
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "could not record document")
-		return
-	}
-
-	go func() {
-		ctx := context.Background()
-		chunks, rep, ingestErr := s.deps.RAG.IngestWithKey(ctx, objectKey, userID, docID, header.Filename, mime, content, mime)
-		status := "ready"
-		errMsg := ""
-		if ingestErr != nil {
-			status = "failed"
-			errMsg = ingestErr.Error()
-			s.deps.Log.Error("project doc ingestion failed", "id", docID, "err", ingestErr)
-		}
-		_ = s.deps.Docs.SetStatus(ctx, docID, userID, status, errMsg, chunks)
-		if rep.InputTokens > 0 {
-			model := s.deps.Cfg.RAG.EmbeddingModel
-			_ = s.deps.Usage.Add(ctx, storage.UsageEvent{
-				UserID:      userID,
-				Kind:        "embedding",
-				Model:       model,
-				InputTokens: rep.InputTokens,
-				Estimated:   rep.Estimated,
-				CostMicros:  s.deps.Rates.RatesFor(model).ChatCostMicros(rep.InputTokens, 0),
-			})
-		}
-	}()
-
-	writeJSON(w, http.StatusAccepted, documentToJSON(doc))
+	s.queueUpload(w, r, storage.Document{
+		ID: docID, UserID: userID, ProjectID: &projectID,
+		ObjectKey: rag.ProjectObjectKey(userID, projectID, docID, header.Filename),
+		Filename:  header.Filename, Mime: mime,
+	}, content)
 }
 
 func (s *Server) handleListProjectFiles(w http.ResponseWriter, r *http.Request) {

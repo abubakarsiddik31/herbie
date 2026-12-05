@@ -24,6 +24,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/cost"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/health"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/httpapi"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/ingest"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mailer"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
@@ -149,6 +150,9 @@ func main() {
 	var ragSearch httpapi.RagSearchFunc
 	var ragRunner httpapi.RagRunner
 	var ragEmbedder *rag.Embedder
+	docStore := storage.NewDocuments(pool)
+	var ingestWake func()
+	var startIngest func(rates cost.Table)
 	// Build the external stores even when RAG serving is off: account
 	// deletion must still be able to remove originals and vectors from a
 	// previously enabled deployment. Connections are lazy.
@@ -201,6 +205,23 @@ func main() {
 			return svc.Search(ctx, userID, query, rag.SearchOptions{TopK: k, DocIDs: docIDs})
 		}
 		ragRunner = svc
+		startIngest = func(rates cost.Table) {
+			usageStore := storage.NewUsage(pool)
+			worker := ingest.NewWorker(docStore, svc, func(ctx context.Context, doc storage.Document, u rag.EmbedUsage) {
+				id := doc.ID
+				_ = usageStore.Add(ctx, storage.UsageEvent{
+					UserID: doc.UserID, Kind: "embedding", Model: cfg.RAG.EmbeddingModel, DocumentID: &id,
+					InputTokens: u.InputTokens, Estimated: u.Estimated,
+					CostMicros: rates.RatesFor(cfg.RAG.EmbeddingModel).ChatCostMicros(u.InputTokens, 0),
+				})
+			}, ingest.Config{
+				MaxAttempts: cfg.RAG.IngestMaxAttempts, Workers: cfg.RAG.IngestWorkers, BackoffBase: cfg.RAG.IngestBackoffBase,
+			}, log)
+			ingestWake = worker.Wake
+			go worker.Run(ctx)
+			sweeper := &ingest.Sweeper{Docs: docStore, Vectors: vs, Objects: objs, Grace: time.Hour, Log: log}
+			go sweeper.Run(ctx, 6*time.Hour)
+		}
 		log.Info("rag enabled", "model", cfg.RAG.EmbeddingModel, "weaviate", cfg.RAG.WeaviateURL, "minio", cfg.RAG.MinIOEndpoint)
 	}
 
@@ -254,6 +275,9 @@ func main() {
 	rates := cost.Table{
 		Default: cost.Rates{ChatInputPerM: cfg.ChatInputRate, ChatOutputPerM: cfg.ChatOutputRate},
 		ByModel: byModel,
+	}
+	if startIngest != nil {
+		startIngest(rates)
 	}
 	var titles httpapi.TitleGenerator
 	if cfg.TitleModel != "" {
@@ -315,7 +339,8 @@ func main() {
 		WebSearch:        webSearch,
 		Compactor:        compactor,
 		RAG:              ragRunner,
-		Docs:             storage.NewDocuments(pool),
+		Docs:             docStore,
+		IngestWake:       ingestWake,
 		Projects:         storage.NewProjects(pool),
 		Workflows:        storage.NewWorkflows(pool),
 		MCPServers:       storage.NewMCPServers(pool),
