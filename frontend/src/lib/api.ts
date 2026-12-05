@@ -6,10 +6,12 @@ const BASE = import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? "http://loca
 export class ApiError extends Error {
   status: number;
   code: string;
-  constructor(status: number, code: string, message: string) {
+  details: Record<string, unknown>;
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -57,12 +59,16 @@ export async function apiFetch<T>(path: string, opts: RequestInit & { json?: unk
   }
   if (!res.ok) {
     let code = "error", message = `request failed (${res.status})`;
+    let details: Record<string, unknown> = {};
     try {
-      const body = (await res.json()) as { error?: { code: string; message: string } };
-      if (body.error) { code = body.error.code; message = body.error.message; }
+      const body = (await res.json()) as { error?: { code: string; message: string } & Record<string, unknown> };
+      if (body.error) {
+        const { code: c, message: m, ...extra } = body.error;
+        code = c; message = m; details = extra;
+      }
     } catch { /* non-JSON error body */ }
     if (res.status === 401) useAuth.getState().clear();
-    throw new ApiError(res.status, code, message);
+    throw new ApiError(res.status, code, message, details);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -81,12 +87,16 @@ export async function apiFetchBlob(path: string, opts: RequestInit = {}): Promis
   }
   if (!res.ok) {
     let code = "error", message = `request failed (${res.status})`;
+    let details: Record<string, unknown> = {};
     try {
-      const body = (await res.json()) as { error?: { code: string; message: string } };
-      if (body.error) { code = body.error.code; message = body.error.message; }
+      const body = (await res.json()) as { error?: { code: string; message: string } & Record<string, unknown> };
+      if (body.error) {
+        const { code: c, message: m, ...extra } = body.error;
+        code = c; message = m; details = extra;
+      }
     } catch { /* non-JSON error body */ }
     if (res.status === 401) useAuth.getState().clear();
-    throw new ApiError(res.status, code, message);
+    throw new ApiError(res.status, code, message, details);
   }
   return res.blob();
 }
