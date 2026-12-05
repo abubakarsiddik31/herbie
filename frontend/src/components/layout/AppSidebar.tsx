@@ -26,6 +26,7 @@ import {
   Search,
   Settings,
   Share2,
+  Sparkles,
   Terminal,
   Trash2,
   Workflow as WorkflowIcon,
@@ -873,6 +874,20 @@ export function AppSidebar() {
           >
             <Plug className="size-3.5 shrink-0" />
             <span className="flex-1">Connectors</span>
+          </Link>
+
+          <Link
+            to="/skills"
+            onClick={() => setMobileOpen(false)}
+            className={cn(
+              "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+              isNavActive("/skills")
+                ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold"
+                : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+            )}
+          >
+            <Sparkles className="size-3.5 shrink-0" />
+            <span className="flex-1">Skills</span>
           </Link>
 
           <Link

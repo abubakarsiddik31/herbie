@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   Sidebar,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
@@ -158,6 +159,11 @@ export function BotsPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/skills" aria-label="Open skills library">
+              <Sparkles className="size-3.5" /> Skills
+            </Link>
+          </Button>
           <Button size="sm" variant="outline" onClick={() => setInboxOpen(true)} aria-label="Open run inbox">
             <Inbox className="size-3.5" /> Inbox
             {unread > 0 && (
