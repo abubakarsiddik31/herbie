@@ -585,3 +585,52 @@ func TestGetDocumentContent(t *testing.T) {
 		t.Fatalf("unexpected content: %+v", res)
 	}
 }
+
+func TestGetDocumentPage(t *testing.T) {
+	h, token, docs, _, _, fo := newDocsServer(t, 20<<20)
+	uploadRec := uploadDoc(t, h, token, "scan.pdf", "%PDF-1.4 stub")
+	if uploadRec.Code != http.StatusAccepted {
+		t.Fatalf("upload status %d: %s", uploadRec.Code, uploadRec.Body.String())
+	}
+	var uploaded documentJSON
+	_ = json.Unmarshal(uploadRec.Body.Bytes(), &uploaded)
+	pages := `[{"page":1,"text":"first page"},{"page":3,"text":"Total due 4200","ocr":true}]`
+	_ = fo.Put(context.Background(), rag.PagesObjectKey(docs.rows[0].ObjectKey), "application/json", strings.NewReader(pages), 0)
+
+	get := func(id, page, auth string) *httptest.ResponseRecorder {
+		req, _ := http.NewRequest(http.MethodGet, "/api/documents/"+id+"/pages/"+page, nil)
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := get(uploaded.ID, "3", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: %d", rec.Code)
+	}
+	rec := get(uploaded.ID, "3", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var res struct {
+		Page      int    `json:"page"`
+		PageCount int    `json:"pageCount"`
+		Text      string `json:"text"`
+		OCR       bool   `json:"ocr"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	if res.Page != 3 || res.PageCount != 3 || res.Text != "Total due 4200" || !res.OCR {
+		t.Fatalf("unexpected page: %+v", res)
+	}
+	if rec := get(uploaded.ID, "2", token); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing page: %d", rec.Code)
+	}
+	if rec := get(uploaded.ID, "0", token); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad page: %d", rec.Code)
+	}
+	if rec := get("no-such-doc", "1", token); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown doc: %d", rec.Code)
+	}
+}
