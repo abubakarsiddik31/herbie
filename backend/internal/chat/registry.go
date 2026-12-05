@@ -27,6 +27,10 @@ type RunSpec struct {
 	MaxOutputTokens int
 	Reasoning       string
 	SystemPrompt    string
+	// ContextNotes are model-written or retrieved background (conversation
+	// summaries) delivered through golem's prompt-context seam as user-role
+	// data after history, never as system instructions.
+	ContextNotes []string
 	// RagEnabled gates the built-in document search for this run; the
 	// citation guidance joins the prompt exactly when the tool registers.
 	RagEnabled bool
@@ -330,6 +334,7 @@ func (r *ModelRegistry) productionFactory(provider, modelName string, opts clien
 		cfg.Temperature = opts.Temperature
 		cfg.TopP = opts.TopP
 		cfg.ReasoningEffort = opts.Reasoning
+		cfg.ReplayReasoning = r.keys.OpenAIReplayReasoning
 		return golemopenai.New(cfg)
 	case "anthropic":
 		anthropicMax := maxOutputTokens

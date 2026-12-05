@@ -540,7 +540,7 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 }
 
 // maybeCompact trims a hot history into its recent window and folds the
-// older span's summary into the run instructions (ephemeral: history rows
+// older span's summary into the run as background context (golem prompt-context, user-role) (ephemeral: history rows
 // and role alternation are untouched). The summarizer spend is metered as
 // a `compaction` usage event priced from the rate table. Fail-open: a nil
 // compactor, a cool history, or a model failure returns inputs unchanged.
@@ -560,10 +560,8 @@ func (s *Server) maybeCompact(ctx context.Context, userID, convID string, spec c
 				if diff := len(path) - len(history); (diff == 0 || diff == 1) && historyMatchesPrefix(path, history) {
 					if idx := rowOnPath(path, *sum.ThroughID); idx >= 0 && idx+1 <= len(history) {
 						history = append([]model.Message(nil), history[idx+1:]...)
-						if spec.SystemPrompt == "" {
-							spec.SystemPrompt = chat.DefaultSystemPrompt
-						}
-						spec.SystemPrompt += "\n\n[Persisted conversation summary — earlier turns]\n" + sum.Text
+						spec.ContextNotes = append(append([]string(nil), spec.ContextNotes...),
+							"[Persisted conversation summary — earlier turns]\n"+sum.Text)
 					}
 				}
 			}
@@ -577,10 +575,8 @@ func (s *Server) maybeCompact(ctx context.Context, userID, convID string, spec c
 	if !did {
 		return spec, history, false
 	}
-	if spec.SystemPrompt == "" {
-		spec.SystemPrompt = chat.DefaultSystemPrompt
-	}
-	spec.SystemPrompt += "\n\n[Compacted earlier context — summarized, not verbatim]\n" + summary
+	spec.ContextNotes = append(append([]string(nil), spec.ContextNotes...),
+		"[Compacted earlier context — summarized, not verbatim]\n"+summary)
 	return spec, recent, true
 }
 

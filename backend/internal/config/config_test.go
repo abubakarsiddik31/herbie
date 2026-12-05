@@ -390,3 +390,30 @@ func TestLoadVaultKeyRejectsDuplicateID(t *testing.T) {
 		t.Fatal("expected duplicate key id error")
 	}
 }
+
+func TestLoadGolemSeamDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/gc")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("GEMINI_API_KEY", "k")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ModerationEnabled || len(cfg.ModerationPatterns) != 0 || cfg.OpenAIReplayReasoning ||
+		cfg.ToolSearchThreshold != 30 || cfg.ToolSearchLimit != 0 {
+		t.Fatalf("defaults: %+v", cfg)
+	}
+	t.Setenv("MODERATION_ENABLED", "true")
+	t.Setenv("MODERATION_BLOCKED_PATTERNS", " foo , ,bar\\d+ ")
+	t.Setenv("TOOL_SEARCH_THRESHOLD", "0")
+	t.Setenv("TOOL_SEARCH_LIMIT", "8")
+	t.Setenv("OPENAI_REPLAY_REASONING", "true")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ModerationEnabled || len(cfg.ModerationPatterns) != 2 || cfg.ModerationPatterns[1] != `bar\d+` ||
+		cfg.ToolSearchThreshold != 0 || cfg.ToolSearchLimit != 8 || !cfg.OpenAIReplayReasoning {
+		t.Fatalf("overrides: %+v", cfg)
+	}
+}

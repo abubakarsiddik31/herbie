@@ -62,7 +62,7 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 - [ ] Workflows 2.0: cron/schedule trigger, retries and error branches, loops, versioning + rollback, run replay, template gallery.
 - [ ] Sharing/export 2.0: fork shared chat, link expiry/password, JSON/PDF export, import ChatGPT/Claude exports.
 - [ ] Models 2.0: user BYOK, admin-managed catalog, automatic fallback/router, reasoning-effort and max-token controls, context-budget UI.
-- [ ] Golem adoption: `guard` for moderation, deferred tools/tool search for large catalogs, `WithSessionRequired`, `SummarizeHistory`, prompt-context seam, OpenAI reasoning replay.
+- [x] Golem adoption: `guard` for moderation, deferred tools/tool search for large catalogs, `WithSessionRequired`, `SummarizeHistory`, prompt-context seam, OpenAI reasoning replay.
 
 ### P2 — new differentiators (after P0/P1)
 

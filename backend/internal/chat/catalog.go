@@ -12,6 +12,10 @@ type ProviderKeys struct {
 	GeminiBaseURL    string // optional proxy / test override
 	OpenAIBaseURL    string
 	AnthropicBaseURL string
+	// OpenAIReplayReasoning sends captured reasoning back on later turns of
+	// OpenAI-compatible endpoints that accept it (off by default: endpoints
+	// disagree on replay).
+	OpenAIReplayReasoning bool
 }
 
 // ModelSpec is one selectable chat model: its wire name, the provider that

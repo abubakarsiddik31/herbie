@@ -2,9 +2,11 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/abubakarsiddik31/golem"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
 	"github.com/abubakarsiddik31/golem/model"
 )
@@ -165,4 +167,45 @@ func (c *Compactor) summarizeOldest(ctx context.Context, stale []model.Message) 
 		}
 	}
 	return out, included, resp.Usage, true
+}
+
+// HistoryProcessor adapts the compactor to golem.SummarizeHistory: a history
+// under the threshold passes through untouched; over it, everything older
+// than keepRecent becomes one summary message (user-role, framed by golem as
+// historical context). It is fail-open like Compact — a summarizer failure
+// returns the history unchanged instead of failing the run. onUsage receives
+// each summarizer call's spend for metering.
+func (c *Compactor) HistoryProcessor(onUsage func(ctx context.Context, usage model.Usage)) golem.HistoryProcessor {
+	summarize := func(ctx context.Context, msgs []model.Message) (string, error) {
+		// Keep the newest messages that fit the summarizer input cap; the
+		// oldest are the least useful context.
+		start, used := len(msgs), 0
+		for start > 0 {
+			n := len(msgs[start-1].Content) + 16
+			if used+n > historyInputCap {
+				break
+			}
+			used += n
+			start--
+		}
+		text, _, usage, ok := c.summarizeOldest(ctx, msgs[start:])
+		if onUsage != nil && usage.InputTokens+usage.OutputTokens > 0 {
+			onUsage(ctx, usage)
+		}
+		if !ok {
+			return "", errors.New("summarizer returned no summary")
+		}
+		return text, nil
+	}
+	inner := golem.SummarizeHistory(summarize, c.keepRecent)
+	return func(ctx context.Context, history []model.Message) ([]model.Message, error) {
+		if len(history) == 0 || EstimateHistoryTokens(history) <= c.threshold {
+			return history, nil
+		}
+		out, err := inner(ctx, history)
+		if err != nil {
+			return history, nil
+		}
+		return out, nil
+	}
 }
