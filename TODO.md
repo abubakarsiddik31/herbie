@@ -77,6 +77,21 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 - [ ] Reach: PWA/installable app, push notifications, i18n, accessibility audit, native mobile shells.
 - [ ] Enterprise: OIDC/SAML SSO, SCIM, retention/PII policies, content moderation, audit export.
 
+### Direction: one multi-tenant server, open source first, org-adoptable (decided 2026-12-05)
+
+One server codebase serves self-hosting and an optional hosted SaaS; the Tauri desktop app is a thin client for either (no local-only mode in v1).
+
+**Org adoption (P1 for open-source viability)**
+- [ ] Licensing and governance: choose the license (AGPLv3 vs Apache-2.0 + commercial add-ons), CLA/DCO, SECURITY.md (disclosure policy), CONTRIBUTING, CODE_OF_CONDUCT, third-party license inventory/SBOM, public roadmap.
+- [ ] Deployment: official Helm chart + Kubernetes manifests, production compose, HA guidance (Postgres/Weaviate/MinIO), air-gapped/offline install (local models via Ollama/vLLM, no phone-home), signed container images (cosign), reproducible releases, upgrade/rollback guide, versioned migration policy.
+- [ ] Identity: OIDC/SAML SSO, SCIM provisioning, group-to-role mapping, enforced MFA, domain-restricted signup, org-wide API key policies.
+- [ ] Multi-tenancy: organizations/workspaces, roles and permissions (owner/admin/member/viewer), shared projects/bots/prompts/knowledge bases, per-org quotas and model/provider allowlists.
+- [ ] Governance and compliance: retention and legal-hold policies, PII redaction, audit log export (SIEM/webhook/syslog), data residency notes, DLP/content policy hooks, admin-visible usage and cost reports, SOC2/GDPR documentation pack, DPA template.
+- [ ] Integration: public API + API keys + OpenAI-compatible endpoint, webhooks, SSO-aware MCP/connector admin controls, org-managed provider keys and model catalog (BYOK per org).
+- [ ] Operability: Prometheus metrics + Grafana dashboards, health/readiness (done), backup/restore drills (done), admin CLI, support bundle command, documented SLOs.
+- [ ] Reach for orgs: i18n, accessibility (WCAG AA), signed desktop installers (MSI/pkg/deb) with silent install and managed config (MDM) for server URL.
+- [ ] SaaS (only if hosted): Stripe billing and plans, signup abuse controls, transactional email, status page, terms/privacy.
+
 ### Release sequence
 
 1. **Trust & isolation** — CI, project scoping, auth lifecycle, quotas, observability.
