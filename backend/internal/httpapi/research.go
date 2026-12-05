@@ -431,18 +431,6 @@ func (s *Server) deliverResearch(ctx context.Context, run *storage.ResearchRun, 
 	}
 	defer release()
 
-	conv, err := s.deps.Convos.ByID(ctx, run.ConversationID, run.UserID)
-	if err != nil {
-		return
-	}
-	rows, err := s.deps.Msgs.ForConversation(ctx, run.ConversationID, run.UserID)
-	if err != nil {
-		return
-	}
-	leaf, err := s.resolveActiveLeaf(ctx, conv, rows)
-	if err != nil {
-		return
-	}
 	content := o.Report
 	var sources []rag.Scored
 	if o.Status == "succeeded" {
@@ -457,20 +445,42 @@ func (s *Server) deliverResearch(ctx context.Context, run *storage.ResearchRun, 
 	} else {
 		content = "Deep research could not finish: " + o.Error
 	}
+	if err := s.appendRow(ctx, run.UserID, run.ConversationID, model.RoleAssistant, content, sources, run.Model); err != nil {
+		s.deps.Log.Error("research delivery", "err", err, "run_id", run.ID)
+	}
+}
+
+// appendRow adds one row to the conversation's active branch and advances
+// the leaf. The caller holds the conversation's run slot.
+func (s *Server) appendRow(ctx context.Context, userID, convID string, role model.Role, content string, sources []rag.Scored, modelName string) error {
+	conv, err := s.deps.Convos.ByID(ctx, convID, userID)
+	if err != nil {
+		return err
+	}
+	rows, err := s.deps.Msgs.ForConversation(ctx, convID, userID)
+	if err != nil {
+		return err
+	}
+	leaf, err := s.resolveActiveLeaf(ctx, conv, rows)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 && role == model.RoleUser {
+		_ = s.deps.Convos.SetHeuristicTitle(ctx, convID, userID, deriveConversationTitle(content))
+	}
 	id, err := s.deps.Msgs.Add(ctx, storage.Message{
-		ConversationID: run.ConversationID, UserID: run.UserID, ParentID: leaf,
-		Role: string(model.RoleAssistant), Content: content,
-		Data:    mustJSON(model.Message{Role: model.RoleAssistant, Content: content}),
-		Sources: sourceJSON(sources), Model: run.Model,
+		ConversationID: convID, UserID: userID, ParentID: leaf,
+		Role: string(role), Content: content,
+		Data:    mustJSON(model.Message{Role: role, Content: content}),
+		Sources: sourceJSON(sources), Model: modelName,
 	})
 	if err != nil {
-		s.deps.Log.Error("research delivery", "err", err, "run_id", run.ID)
-		return
+		return err
 	}
-	if err := s.deps.Convos.SetActiveLeaf(ctx, run.ConversationID, run.UserID, id); err != nil {
-		s.deps.Log.Error("research delivery leaf", "err", err, "run_id", run.ID)
+	if err := s.deps.Convos.SetActiveLeaf(ctx, convID, userID, id); err != nil {
+		return err
 	}
-	_ = s.deps.Convos.Touch(ctx, run.ConversationID)
+	return s.deps.Convos.Touch(ctx, convID)
 }
 
 // startResearch validates and enqueues a run. Errors are user-presentable.
@@ -483,7 +493,7 @@ type researchStartError struct {
 
 func (e *researchStartError) Error() string { return e.message }
 
-func (s *Server) startResearch(ctx context.Context, userID, question, convID, botID, modelName string) (storage.ResearchRun, *researchStartError) {
+func (s *Server) startResearch(ctx context.Context, userID, question, convID, botID, modelName string, echo bool) (storage.ResearchRun, *researchStartError) {
 	if ok, reason := s.researchAvailable(); !ok {
 		return storage.ResearchRun{}, &researchStartError{status: http.StatusServiceUnavailable, code: "research_unavailable", message: reason}
 	}
@@ -529,11 +539,26 @@ func (s *Server) startResearch(ctx context.Context, userID, question, convID, bo
 	if modelName == "" {
 		return storage.ResearchRun{}, &researchStartError{status: http.StatusServiceUnavailable, code: "no_model", message: "no model provider is configured"}
 	}
+	// A run started from the composer has no turn behind it: take the
+	// conversation's run slot and record the question as the user row, so the
+	// delivered report always follows a prompt.
+	if echo && convID != "" {
+		release, ok := s.beginRun(convID)
+		if !ok {
+			return storage.ResearchRun{}, &researchStartError{status: http.StatusConflict, code: "run_active", message: "a run is already active on this conversation"}
+		}
+		defer release()
+	}
 	run, err := s.deps.Research.Create(ctx, storage.ResearchRun{
 		UserID: userID, ConversationID: convID, BotID: botID, Question: question, Model: modelName,
 	})
 	if err != nil {
 		return storage.ResearchRun{}, &researchStartError{status: http.StatusInternalServerError, code: "internal", message: "could not start research"}
+	}
+	if echo && convID != "" {
+		if err := s.appendRow(ctx, userID, convID, model.RoleUser, "Deep research: "+question, nil, ""); err != nil {
+			s.deps.Log.Error("research echo", "err", err, "run_id", run.ID)
+		}
 	}
 	s.wakeResearchRunner()
 	return run, nil
@@ -542,7 +567,7 @@ func (s *Server) startResearch(ctx context.Context, userID, question, convID, bo
 // researchToolFuncs binds the chat tools' seams to one user/conversation/bot.
 func (s *Server) researchToolFuncs(userID, convID, botID string) (chat.StartResearchFunc, chat.ResearchStatusFunc) {
 	start := func(ctx context.Context, question string) (string, error) {
-		run, serr := s.startResearch(ctx, userID, question, convID, botID, "")
+		run, serr := s.startResearch(ctx, userID, question, convID, botID, "", false)
 		if serr != nil {
 			return "", serr
 		}
@@ -662,7 +687,7 @@ func (s *Server) handleStartResearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_body", "invalid JSON body")
 		return
 	}
-	run, serr := s.startResearch(r.Context(), userID, req.Question, strings.TrimSpace(req.ConversationID), "", strings.TrimSpace(req.Model))
+	run, serr := s.startResearch(r.Context(), userID, req.Question, strings.TrimSpace(req.ConversationID), "", strings.TrimSpace(req.Model), true)
 	if serr != nil {
 		writeStartError(w, serr)
 		return

@@ -114,7 +114,7 @@ func TestRunHappyPath(t *testing.T) {
 		t.Fatalf("sources after dedupe: %d (go.dev dup and utm variants must collapse)", got)
 	}
 
-	if !strings.Contains(res.Report, "Go 1.18 [1][2] and .") || !strings.Contains(res.Report, "Google [3].") || strings.Contains(res.Report, "[7]") {
+	if !strings.Contains(res.Report, "Go 1.18 [1][2] and.") || !strings.Contains(res.Report, "Google [3].") || strings.Contains(res.Report, "[7]") {
 		t.Fatalf("citations must be renumbered by first appearance with unknown dropped: %q", res.Report)
 	}
 	if len(res.Sources) != 3 {
@@ -351,6 +351,15 @@ func TestFinalizeCitationsExpandsGroups(t *testing.T) {
 	}
 	if fmt.Sprint(cl[0].Sources) != "[1 2]" {
 		t.Fatalf("claims remapped: %+v", cl)
+	}
+}
+
+func TestFinalizeCitationsTidiesDroppedMarkers(t *testing.T) {
+	claims := []Claim{{Text: "c", Sources: []int{2}, Status: ClaimCorroborated}}
+	sources := []Source{{Index: 1}, {Index: 2, URL: "u2"}}
+	out, _, _ := finalizeCitations("q", "Kept [2]. Dropped [1].", claims, sources)
+	if out != "Kept [1]. Dropped." {
+		t.Fatalf("out=%q", out)
 	}
 }
 

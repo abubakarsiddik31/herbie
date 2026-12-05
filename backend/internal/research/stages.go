@@ -356,6 +356,7 @@ func finalizeCitations(question, text string, claims []Claim, sources []Source) 
 	rewrite := func(src string) (string, []int) {
 		remap := map[int]int{}
 		var order []int
+		removed := false
 		out := citationGroup.ReplaceAllStringFunc(src, func(m string) string {
 			var b strings.Builder
 			for _, part := range strings.Split(strings.Trim(m, "[]"), ",") {
@@ -369,8 +370,14 @@ func finalizeCitations(question, text string, claims []Claim, sources []Source) 
 				}
 				fmt.Fprintf(&b, "[%d]", remap[n])
 			}
+			if b.Len() == 0 {
+				removed = true
+			}
 			return b.String()
 		})
+		if removed {
+			out = strings.NewReplacer(" .", ".", " ,", ",", " ;", ";").Replace(out)
+		}
 		return out, order
 	}
 	out, order := rewrite(text)

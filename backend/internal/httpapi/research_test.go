@@ -397,6 +397,35 @@ func TestResearchRunEndToEndDeliversCitedReport(t *testing.T) {
 	if got.ActiveLeafID == nil || *got.ActiveLeafID != delivered.ID {
 		t.Fatalf("active leaf not advanced to the report")
 	}
+	if delivered.ParentID == "" || !messageRow(e.msgs, conv.ID, "user", "Deep research: When did the Mars rover land?") {
+		t.Fatalf("the composer question must be recorded as the user turn the report answers: %+v", e.msgs.rows)
+	}
+}
+
+func TestResearchComposerStartIsRefusedWhileConversationBusyAndToolStartAddsNoUserRow(t *testing.T) {
+	m := researchModel(happyPlan, happyVerify, happyReport, model.Usage{InputTokens: 1})
+	e := newResearchEnv(t, m, nil)
+	conv := e.convs.mustCreate("u-1", "")
+	release, ok := e.srv.beginRun(conv.ID)
+	if !ok {
+		t.Fatal("setup")
+	}
+	rec := e.post(t, map[string]any{"question": "q", "conversationId": conv.ID})
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "run_active") {
+		t.Fatalf("busy conversation: %d %s", rec.Code, rec.Body.String())
+	}
+	if n, _ := e.runs.CountActive(context.Background(), "u-1"); n != 0 {
+		t.Fatalf("a refused start must not enqueue a run, got %d", n)
+	}
+	release()
+
+	start, _ := e.srv.researchToolFuncs("u-1", conv.ID, "")
+	if _, err := start(context.Background(), "from a tool call"); err != nil {
+		t.Fatal(err)
+	}
+	if messageRow(e.msgs, conv.ID, "user", "Deep research:") {
+		t.Fatal("a tool-started run already has its user turn; no echo row")
+	}
 }
 
 func TestResearchUnavailableWithoutSearchProvider(t *testing.T) {
