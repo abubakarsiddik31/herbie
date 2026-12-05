@@ -65,14 +65,14 @@ func TestMaybeCompactAppliesPersistedSummaryOnlyOnFullPath(t *testing.T) {
 	if len(recent) != 1 || recent[0].Content != "three" {
 		t.Fatalf("history not sliced: %+v", recent)
 	}
-	if !strings.Contains(spec.SystemPrompt, "old decisions") {
-		t.Fatalf("summary not injected: %q", spec.SystemPrompt)
+	if !strings.Contains(strings.Join(spec.ContextNotes, "\n"), "old decisions") || strings.Contains(spec.SystemPrompt, "old decisions") {
+		t.Fatalf("summary must ride context notes: %q %q", spec.ContextNotes, spec.SystemPrompt)
 	}
 
 	// An approvals/suffix history that is not the full path must not apply.
 	spec, recent, _ = srv.maybeCompact(context.Background(), "u-1", conv.ID, chat.RunSpec{}, history[1:])
-	if len(recent) != 2 || strings.Contains(spec.SystemPrompt, "old decisions") {
-		t.Fatalf("suffix applied summary: %+v %q", recent, spec.SystemPrompt)
+	if len(recent) != 2 || strings.Contains(strings.Join(spec.ContextNotes, "\n"), "old decisions") {
+		t.Fatalf("suffix applied summary: %+v %q", recent, spec.ContextNotes)
 	}
 
 	// A boundary that is no longer on the active path is ignored.

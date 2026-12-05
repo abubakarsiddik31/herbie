@@ -253,3 +253,7 @@ We welcome contributions from the open-source community! Please review our [Cont
 ## License
 
 Herbie is open-source software licensed under the [MIT License](LICENSE).
+
+### Golem seams
+
+Moderation guards, tool search for large catalogs, server-held history, prompt-context summaries and OpenAI reasoning replay are documented in [docs/golem-seams.md](docs/golem-seams.md).
