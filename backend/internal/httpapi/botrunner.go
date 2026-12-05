@@ -516,6 +516,8 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 		_ = s.deps.Convos.Touch(settle, run.ConversationID)
 		if werr := s.deps.BotRuns.SetWaitingApproval(settle, run.ID); werr != nil {
 			s.deps.Log.Error("park bot run", "err", werr, "run_id", run.ID)
+		} else {
+			s.notifyConnectorApproval(settle, *run)
 		}
 		r.flushActivity(run.ID, sink)
 

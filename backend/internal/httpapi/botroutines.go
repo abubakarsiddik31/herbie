@@ -178,10 +178,16 @@ func (s *Server) routineConversation(ctx context.Context, routine storage.BotRou
 	if err != nil {
 		return storage.Conversation{}, err
 	}
+	return s.newBotConversation(ctx, routine.UserID, bot)
+}
+
+// newBotConversation opens a bot-scoped conversation the way
+// handleCreateBotConversation does (model + RAG inherited, bot_id stored).
+func (s *Server) newBotConversation(ctx context.Context, userID string, bot storage.Bot) (storage.Conversation, error) {
 	model, rag := bot.Model, bot.RagEnabled
-	botID := routine.BotID
+	botID := bot.ID
 	manualTitle := "manual"
-	return s.deps.Convos.Create(ctx, routine.UserID, bot.Name, storage.ConversationPatch{
+	return s.deps.Convos.Create(ctx, userID, bot.Name, storage.ConversationPatch{
 		Model:       &model,
 		RagEnabled:  &rag,
 		BotID:       &botID,

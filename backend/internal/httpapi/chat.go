@@ -853,6 +853,7 @@ func (s *Server) userTools(ctx context.Context, userID string, ragEnabled bool, 
 	if s.deps.Cfg.ToolOAuth.GoogleCalendar.Enabled() || s.hasCalendarCredential(ctx, userID) {
 		tools = append(tools, chat.GoogleCalendarTool(s.calendarClient(ctx, userID)))
 	}
+	tools = append(tools, s.connectorTools(ctx, userID)...)
 	if s.deps.Workflows != nil {
 		wfTools, err := s.workflowTools(ctx, userID)
 		if err != nil {

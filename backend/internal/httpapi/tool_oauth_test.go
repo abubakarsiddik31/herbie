@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,12 +21,21 @@ import (
 )
 
 type fakeAuditStore struct {
+	mu     sync.Mutex
 	audits []storage.ToolAuditLog
 }
 
 func (f *fakeAuditStore) RecordToolAudit(_ context.Context, log storage.ToolAuditLog) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.audits = append(f.audits, log)
 	return nil
+}
+
+func (f *fakeAuditStore) snapshot() []storage.ToolAuditLog {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]storage.ToolAuditLog(nil), f.audits...)
 }
 
 func (f *fakeAuditStore) ListToolAudits(_ context.Context, userID string, limit int) ([]storage.ToolAuditLog, error) {
@@ -122,8 +132,8 @@ func TestToolOAuthProvidersEndpoint(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 
-	if len(resp.Providers) != 3 {
-		t.Fatalf("expected 3 providers, got %d", len(resp.Providers))
+	if len(resp.Providers) != 5 {
+		t.Fatalf("expected 5 providers, got %d", len(resp.Providers))
 	}
 	if resp.Providers[0].ID != "google_calendar" || !resp.Providers[0].Configured {
 		t.Errorf("expected configured google_calendar provider, got %+v", resp.Providers[0])
