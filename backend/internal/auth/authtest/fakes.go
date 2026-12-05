@@ -68,6 +68,19 @@ func (f *FakeUsers) SetEmailVerified(_ context.Context, userID string, at time.T
 	return auth.ErrUserNotFound
 }
 
+func (f *FakeUsers) ClearPassword(_ context.Context, userID string) error {
+	for i, rec := range f.created {
+		if rec.ID == userID {
+			rec.PasswordHash = ""
+			rec.HasPassword = false
+			f.created[i] = rec
+			f.byEmail[rec.Email] = rec
+			return nil
+		}
+	}
+	return auth.ErrUserNotFound
+}
+
 // SetPasswordHash is a test-only helper used by FakeAuthTokens.
 func (f *FakeUsers) SetPasswordHash(userID, hash string) {
 	for i, rec := range f.created {

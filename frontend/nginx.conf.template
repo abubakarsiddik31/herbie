@@ -18,6 +18,11 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "no-referrer-when-downgrade" always;
 
+    # CSP: no inline/remote scripts (blocks injected-markup XSS). Styles need
+    # unsafe-inline (KaTeX/mermaid/Tailwind runtime styles). API is same-origin
+    # via the proxy below; https:/wss: allowed for a cross-origin API deploy.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
+
     # Health check for platform monitors
     location = /healthz {
         access_log off;

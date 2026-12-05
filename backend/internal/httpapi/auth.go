@@ -269,7 +269,10 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	if !s.allowAuth(w, r, "reset", "") {
 		return
 	}
-	err := s.deps.Auth.ResetPassword(r.Context(), req.Token, req.Password)
+	uid, err := s.deps.Auth.ResetPassword(r.Context(), req.Token, req.Password)
+	if err == nil {
+		setAuditTarget(r, uid)
+	}
 	switch {
 	case errors.Is(err, auth.ErrWeakPassword):
 		writeError(w, http.StatusBadRequest, "weak_password", "password must be at least 10 characters")

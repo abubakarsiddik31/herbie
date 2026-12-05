@@ -326,3 +326,33 @@ describe("CodeBlock canvas artifacts", () => {
     expect(screen.queryByRole("combobox", { name: "Export as" })).not.toBeInTheDocument();
   });
 });
+
+describe("CodeBlock XSS hardening", () => {
+  const evil = '<img src=x onerror="window.__pwned=1"><svg onload="window.__pwned=1"><script>window.__pwned=1</script><circle r="4"/></svg>';
+
+  it("neutralizes event handlers and scripts in svg previews", () => {
+    render(
+      <CodeBlock>
+        <code className="language-svg">{evil}</code>
+      </CodeBlock>,
+    );
+    const html = screen.getByTestId("svg-preview").innerHTML;
+    expect(html).not.toMatch(/onerror|onload|<script|<img/i);
+    expect(html).toContain("<circle");
+  });
+
+  it("does not auto-render svg/html previews for untrusted content", () => {
+    render(
+      <CodeBlock untrusted>
+        <code className="language-svg">{evil}</code>
+      </CodeBlock>,
+    );
+    expect(screen.queryByTestId("svg-preview")).not.toBeInTheDocument();
+    render(
+      <CodeBlock untrusted>
+        <code className="language-html">{"<h1>x</h1>"}</code>
+      </CodeBlock>,
+    );
+    expect(screen.queryByTestId("html-preview")).not.toBeInTheDocument();
+  });
+});
