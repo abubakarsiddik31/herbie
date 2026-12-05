@@ -183,7 +183,7 @@ Bots are persistent, always-on teammates with their own identity, instructions, 
 - **Routines** — attach cron schedules (`*/5 * * * *`) that fire tasks automatically; results land in the bot's conversation.
 - **Workspace files & memory** — bots read and write files in their own workspace (e.g. `findings.md`) and remember facts across conversations.
 
-Tuning knobs (see `.env.example`): `BOT_RUNNER_ENABLED`, `BOT_RUNNER_CONCURRENCY`, `BOT_RUNNER_POLL_MS`, `BOT_ROUTINE_TICK_MS`, `MAX_BOTS_PER_USER`, `MAX_ROUTINES_PER_BOT`, `BOT_FILE_MAX_BYTES`.
+Tuning knobs (see `.env.example`): `BOT_RUNNER_ENABLED`, `BOT_RUNNER_CONCURRENCY`, `BOT_RUNNER_POLL_MS`, `BOT_ROUTINE_TICK_MS`, `MAX_BOTS_PER_USER`, `MAX_ROUTINES_PER_BOT`, `BOT_FILE_MAX_BYTES`, `BOT_MEMORY_MAX_KB`.
 
 ---
 

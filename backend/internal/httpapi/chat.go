@@ -576,7 +576,6 @@ func projectScope(conv storage.Conversation) string {
 // identity (nil = plain conversation) — its ID routes remember-writes and
 // identifies the run's file workspace on chat.Deps.
 func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scored, sourcesMu *sync.Mutex, bot *storage.Bot) chat.Deps {
-	var botID *string
 	deps := chat.Deps{
 		UserID:         userID,
 		ConversationID: convID,
@@ -588,14 +587,19 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 		Images:         s.imageOps(userID, convID, projectID),
 	}
 	if bot != nil {
-		botID = &bot.ID
 		deps.BotID = bot.ID
 		deps.SaveSkill = s.saveSkillFor(userID)
 		if s.deps.BotFiles != nil {
 			deps.BotFS = botFSAdapter{fs: s.deps.BotFiles, userID: userID}
 		}
 	}
-	deps.SaveMemory = s.saveMemoryFor(userID, botID)
+	// A bot run's remember tool writes the bot's own private notes
+	// (deps.BotMemory, scoped by deps.BotID); it never writes the shared
+	// memory. Plain conversations write the shared memory as before.
+	deps.SaveMemory = s.saveMemoryFunc(userID)
+	if bot != nil {
+		deps.BotMemory = s.botMemoryOpsFor(userID)
+	}
 	if ok, _ := s.researchAvailable(); ok {
 		bid := ""
 		if bot != nil {
@@ -769,7 +773,12 @@ func (s *Server) runSpecFor(ctx context.Context, conv storage.Conversation) chat
 		}
 		if mems, err := s.deps.Memories.ListActive(ctx, conv.UserID, pid); err == nil {
 			if block := memoryBlock(mems, memoryTokenBudget); block != "" {
-				prefix.WriteString("[User memory]\n")
+				if conv.BotID != nil {
+					// Bots read the user's shared notes but never write them.
+					prefix.WriteString("[Shared memory: user-wide notes every bot reads; read-only for you]\n")
+				} else {
+					prefix.WriteString("[User memory]\n")
+				}
 				prefix.WriteString(block)
 				prefix.WriteString("\n")
 			}
@@ -784,16 +793,7 @@ func (s *Server) runSpecFor(ctx context.Context, conv storage.Conversation) chat
 	}
 	if conv.BotID != nil && s.deps.Bots != nil {
 		if bot, err := s.deps.Bots.Get(ctx, conv.UserID, *conv.BotID); err == nil && !bot.IsArchived {
-			var facts []string
-			if s.deps.BotMemories != nil {
-				if mems, merr := s.deps.BotMemories.ListRecent(ctx, conv.UserID, bot.ID, 20); merr == nil {
-					facts = make([]string, 0, len(mems))
-					for _, m := range mems {
-						facts = append(facts, m.Content)
-					}
-				}
-			}
-			spec.SystemPrompt = chat.BotSystemPrompt(bot.Name, bot.Instructions, facts)
+			spec.SystemPrompt = chat.BotSystemPrompt(bot.Name, bot.Instructions, s.botMemoryContext(ctx, conv.UserID, bot.ID))
 			if bot.Model != "" {
 				spec.Model = bot.Model
 			}
@@ -842,20 +842,6 @@ func (s *Server) saveMemoryFunc(userID string) func(ctx context.Context, fact st
 	}
 }
 
-// saveMemoryFor is the bot-aware SaveMemory wiring for a run: a bot-scoped
-// conversation records learned facts on the bot (so they compound per
-// teammate), everything else on the user's global memories.
-func (s *Server) saveMemoryFor(userID string, botID *string) func(ctx context.Context, fact string) error {
-	if botID != nil && s.deps.BotMemories != nil {
-		bot := *botID
-		return func(ctx context.Context, fact string) error {
-			_, err := s.deps.BotMemories.Add(ctx, storage.BotMemory{BotID: bot, UserID: userID, Content: fact})
-			return err
-		}
-	}
-	return s.saveMemoryFunc(userID)
-}
-
 // userTools builds the caller's enabled golem tools plus the built-in
 // document search when RAG is enabled globally and for this conversation.
 // A nil Tools store (tests without the tools feature) means user tools
@@ -899,7 +885,9 @@ func (s *Server) userTools(ctx context.Context, userID string, ragEnabled bool, 
 	if ok, _ := s.researchAvailable(); ok {
 		tools = append(tools, chat.DeepResearchTool(s.deps.Cfg.WebSearchRequireApproval), chat.ResearchStatusTool())
 	}
-	if s.deps.Memories != nil {
+	if bot != nil && s.deps.BotMemories != nil {
+		tools = append(tools, chat.RememberTool(), chat.ForgetTool())
+	} else if s.deps.Memories != nil {
 		tools = append(tools, chat.RememberTool())
 	}
 	if bot != nil && s.deps.Skills != nil {

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ApiError, apiFetch } from "@/lib/api";
+import { ApiError, apiFetch, apiFetchBlob } from "@/lib/api";
 import type {
   Bot,
   BotFileMeta,
@@ -303,6 +303,9 @@ export interface BotFilesResponse {
 
 export interface BotMemoriesResponse {
   memories: BotMemory[];
+  /** Total bytes of the bot's notes and the cap they must stay under. */
+  usedBytes: number;
+  capBytes: number;
 }
 
 /** Workspace file listing (metadata only — no content endpoint exists). */
@@ -319,6 +322,45 @@ export function useBotMemories(botId: string | null) {
     queryKey: ["bot-memories", botId],
     queryFn: () => apiFetch<BotMemoriesResponse>(`/api/bots/${botId}/memories`),
     enabled: botId !== null,
+  });
+}
+
+export function useCreateBotMemory(botId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (content: string) =>
+      apiFetch<BotMemory>(`/api/bots/${botId}/memories`, { method: "POST", json: { content } }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["bot-memories", botId] });
+    },
+  });
+}
+
+export function useUpdateBotMemory(botId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, content }: { id: string; content: string }) =>
+      apiFetch<BotMemory>(`/api/bots/${botId}/memories/${id}`, { method: "PATCH", json: { content } }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["bot-memories", botId] });
+    },
+  });
+}
+
+/** Downloads the bot's notes as MEMORY.md. */
+export function useDownloadBotMemory(botId: string) {
+  return useMutation({
+    mutationFn: async () => {
+      const blob = await apiFetchBlob(`/api/bots/${botId}/memories/download`);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "MEMORY.md";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
   });
 }
 

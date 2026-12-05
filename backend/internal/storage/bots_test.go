@@ -149,17 +149,19 @@ func TestBotMemoriesCRUD(t *testing.T) {
 	}
 
 	store := NewBotMemories(pool)
-	first, err := store.Add(ctx, BotMemory{BotID: bot.ID, UserID: user.ID, Content: "likes concise answers"})
+	firstRes, err := store.Save(ctx, BotMemory{BotID: bot.ID, UserID: user.ID, Content: "likes concise answers"}, BotMemorySaveOpts{})
 	if err != nil {
-		t.Fatalf("add: %v", err)
+		t.Fatalf("save: %v", err)
 	}
+	first := firstRes.Memory
 	if first.ID == "" || first.CreatedAt.IsZero() || first.UpdatedAt.IsZero() {
 		t.Fatalf("add must return generated fields: %+v", first)
 	}
-	second, err := store.Add(ctx, BotMemory{BotID: bot.ID, UserID: user.ID, Content: "prefers rust"})
+	secondRes, err := store.Save(ctx, BotMemory{BotID: bot.ID, UserID: user.ID, Content: "prefers rust"}, BotMemorySaveOpts{})
 	if err != nil {
-		t.Fatalf("add second: %v", err)
+		t.Fatalf("save second: %v", err)
 	}
+	second := secondRes.Memory
 
 	list, err := store.ListRecent(ctx, user.ID, bot.ID, 10)
 	if err != nil || len(list) != 2 || list[0].ID != second.ID || list[1].ID != first.ID || list[0].Content != "prefers rust" {
