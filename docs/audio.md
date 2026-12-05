@@ -16,7 +16,7 @@ Builds on [voice](voice.md): the same STT/TTS provider and keys, plus voice mess
 - `documents.progress` (0-100) advances per chunk and is returned by the documents/attachments APIs; the UI shows it in chat, the Documents page and project files, with a retry for failures.
 - The transcript is indexed in ~60 s windows headed by their start time (`[00:12:00]`), so citations point at a moment in the recording.
 - Without ffmpeg only recordings the provider accepts whole (under its size limit) work; longer ones fail permanently with a clear error. `TRANSCRIBE_MAX_MINUTES` rejects longer recordings, and a provider rejection (bad format, too large) is permanent rather than retried.
-- `TRANSCRIBE_ENABLED=false` (or no STT key) refuses media uploads with 415/503 and hides the attach option.
+- `TRANSCRIBE_ENABLED=false` (or no STT key) refuses media uploads with 415 and hides the attach option.
 
 ## Voices and read-aloud
 
