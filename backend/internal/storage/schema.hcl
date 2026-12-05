@@ -1121,6 +1121,14 @@ table "conversation_shares" {
     null    = false
     default = sql("now()")
   }
+  column "expires_at" {
+    type = timestamptz
+    null = true
+  }
+  column "password_hash" {
+    type = text
+    null = true
+  }
   primary_key {
     columns = [column.conversation_id]
   }

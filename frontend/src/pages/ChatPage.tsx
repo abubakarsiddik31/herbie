@@ -86,7 +86,7 @@ import { CommandPalette } from "@/features/chat/CommandPalette";
 import { PromptLibraryDialog } from "@/features/chat/PromptLibraryDialog";
 import { extractCitationsFromContent } from "@/features/chat/citations";
 import { ConversationSettingsDialog } from "@/features/chat/ConversationSettingsDialog";
-import { conversationFilename, downloadMarkdown, toMarkdown } from "@/features/chat/exportMarkdown";
+import { conversationFilename, downloadMarkdown, printConversation, toJSON, toMarkdown } from "@/features/chat/exportMarkdown";
 import { ShareDialog } from "@/features/chat/ShareDialog";
 import { SummaryDialog } from "@/features/chat/SummaryDialog";
 import { CompareDialog } from "@/features/chat/CompareDialog";
@@ -704,6 +704,21 @@ export function ChatPage() {
     if (!activeConversation || messages.length === 0) return;
     downloadMarkdown(conversationFilename(activeConversation.title), toMarkdown(activeConversation, messages));
     toast.success("Conversation exported");
+  }
+
+  function exportConversationJson() {
+    if (!activeConversation || messages.length === 0) return;
+    downloadMarkdown(
+      conversationFilename(activeConversation.title, new Date(), "json"),
+      toJSON(activeConversation, messages),
+      "application/json",
+    );
+    toast.success("Conversation exported");
+  }
+
+  function exportConversationPdf() {
+    if (!activeConversation || messages.length === 0) return;
+    printConversation(activeConversation, messages);
   }
 
   function modelLabel(modelID: string): string {
@@ -1732,6 +1747,8 @@ export function ChatPage() {
         activeConversation={activeConversation}
         onNewChat={startNewChat}
         onExport={exportConversation}
+        onExportJson={exportConversationJson}
+        onExportPdf={exportConversationPdf}
         onShare={() => activeConversation && setSharing(activeConversation)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
