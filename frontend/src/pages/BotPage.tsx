@@ -104,7 +104,7 @@ function RoutinesPanel({ botId, botName }: { botId: string; botName: string }) {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <p className="text-xs text-muted-foreground">
-          Routines run {botName}'s prompt on a cron schedule.
+          Routines run {botName}'s prompt on a cron schedule or when an inbound webhook is called.
         </p>
         <Button
           size="sm"
@@ -131,19 +131,28 @@ function RoutinesPanel({ botId, botName }: { botId: string; botName: string }) {
             <div className="flex items-center gap-2">
               <h3 className="truncate text-sm font-semibold">{routine.name}</h3>
               <Badge variant="outline" className="text-[10px] text-muted-foreground">
-                {routine.timezone}
+                {routine.triggerType === "webhook" ? "Webhook" : routine.timezone}
               </Badge>
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-              <code className="font-mono">{routine.schedule}</code>
-              <span>
-                Next run:{" "}
-                {routine.nextRunAt
-                  ? new Date(routine.nextRunAt).toLocaleString()
-                  : "—"}
-              </span>
-              {routine.lastRunAt && (
-                <span>Last run: {new Date(routine.lastRunAt).toLocaleString()}</span>
+              {routine.triggerType === "webhook" ? (
+                <span>
+                  Fires on inbound webhook · Last fired:{" "}
+                  {routine.lastRunAt ? new Date(routine.lastRunAt).toLocaleString() : "never"}
+                </span>
+              ) : (
+                <>
+                  <code className="font-mono">{routine.schedule}</code>
+                  <span>
+                    Next run:{" "}
+                    {routine.nextRunAt
+                      ? new Date(routine.nextRunAt).toLocaleString()
+                      : "—"}
+                  </span>
+                  {routine.lastRunAt && (
+                    <span>Last run: {new Date(routine.lastRunAt).toLocaleString()}</span>
+                  )}
+                </>
               )}
             </div>
           </div>

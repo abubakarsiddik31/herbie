@@ -199,3 +199,47 @@ func TestBotRoutinesListEnabled(t *testing.T) {
 		t.Fatalf("bot b cleanup: %v", err)
 	}
 }
+
+func TestBotRoutinesWebhookTrigger(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	user, err := NewUsers(pool).Create(ctx, "bot-routines-webhook@test.dev", "hash")
+	if errors.Is(err, auth.ErrEmailTaken) {
+		user, err = NewUsers(pool).ByEmail(ctx, "bot-routines-webhook@test.dev")
+	}
+	if err != nil {
+		t.Fatalf("user setup: %v", err)
+	}
+	bot, err := NewBots(pool).Create(ctx, Bot{UserID: user.ID, Name: "Hooked"})
+	if err != nil {
+		t.Fatalf("bot setup: %v", err)
+	}
+	store := NewBotRoutines(pool)
+
+	cron, err := store.Create(ctx, BotRoutine{BotID: bot.ID, UserID: user.ID, Name: "c", Schedule: "0 8 * * *", Prompt: "p"})
+	if err != nil || cron.TriggerType != TriggerCron || cron.WebhookSecret != "" {
+		t.Fatalf("cron default wrong: %+v %v", cron, err)
+	}
+	hook, err := store.Create(ctx, BotRoutine{
+		BotID: bot.ID, UserID: user.ID, Name: "w", Prompt: "p",
+		TriggerType: TriggerWebhook, WebhookSecret: "s3cret",
+	})
+	if err != nil || hook.TriggerType != TriggerWebhook || hook.WebhookSecret != "s3cret" {
+		t.Fatalf("webhook create wrong: %+v %v", hook, err)
+	}
+	got, err := store.GetByID(ctx, hook.ID)
+	if err != nil || got.WebhookSecret != "s3cret" {
+		t.Fatalf("GetByID: %+v %v", got, err)
+	}
+	if _, err := store.GetByID(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByID miss: %v", err)
+	}
+	next := "rotated"
+	if upd, err := store.Update(ctx, user.ID, hook.ID, BotRoutinePatch{WebhookSecret: &next}); err != nil || upd.WebhookSecret != "rotated" {
+		t.Fatalf("rotate: %+v %v", upd, err)
+	}
+	bad := "email"
+	if _, err := store.Update(ctx, user.ID, hook.ID, BotRoutinePatch{TriggerType: &bad}); err == nil {
+		t.Fatal("check constraint should reject unknown trigger types")
+	}
+}

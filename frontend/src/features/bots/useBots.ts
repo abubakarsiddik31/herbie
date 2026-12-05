@@ -8,6 +8,7 @@ import type {
   BotNotification,
   BotNotifyOn,
   BotRoutine,
+  RoutineTriggerType,
   BotRun,
   BotRunStatus,
   Conversation,
@@ -207,9 +208,11 @@ export interface BotRoutinesResponse {
 /** Body for POST /api/bots/{id}/routines; PATCH also accepts `enabled`. */
 export interface RoutineInput {
   name: string;
+  /** Required for cron routines; ignored (sent empty) for webhook ones. */
   schedule: string;
   timezone: string;
   prompt: string;
+  triggerType?: RoutineTriggerType;
 }
 
 export function useBotRoutines(botId: string | null) {
@@ -245,8 +248,23 @@ export function useUpdateRoutine(botId: string) {
           ...(vars.schedule !== undefined && { schedule: vars.schedule }),
           ...(vars.timezone !== undefined && { timezone: vars.timezone }),
           ...(vars.prompt !== undefined && { prompt: vars.prompt }),
+          ...(vars.triggerType !== undefined && { triggerType: vars.triggerType }),
           ...(vars.enabled !== undefined && { enabled: vars.enabled }),
         },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["bot-routines", botId] });
+    },
+  });
+}
+
+/** Rotates a webhook routine's secret; the old URL stops working at once. */
+export function useRegenerateRoutineWebhook(botId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (routineId: string) =>
+      apiFetch<{ routine: BotRoutine }>(`/api/bots/routines/${routineId}/webhook/regenerate`, {
+        method: "POST",
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["bot-routines", botId] });
