@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"context"
 	"errors"
 	"testing"
@@ -61,7 +62,8 @@ func TestAppSettingsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, err := as.Get(ctx, key)
-	if err != nil || string(raw) != `{"a":2}` {
+	var got map[string]int
+	if err != nil || json.Unmarshal(raw, &got) != nil || got["a"] != 2 || len(got) != 1 {
 		t.Fatalf("get = %s %v", raw, err)
 	}
 }
