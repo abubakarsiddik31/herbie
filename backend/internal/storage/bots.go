@@ -22,8 +22,17 @@ type Bot struct {
 	Reasoning       string
 	RagEnabled      bool
 	IsArchived      bool
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// Operations settings. Budgets are micro-USD caps over the bot's own
+	// run cost (UTC day/month; 0 = unlimited). MaxRetries bounds automatic
+	// retries of failed runs. NotifyOn is none|failure|always.
+	BudgetDailyMicroUSD   int64
+	BudgetMonthlyMicroUSD int64
+	MaxRetries            int
+	NotifyOn              string
+	NotifyEmail           bool
+	NotifyWebhookURL      string
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 // BotPatch carries optional bot changes. Pointer fields left nil are left
@@ -43,6 +52,13 @@ type BotPatch struct {
 	ClearTemperature bool
 	RagEnabled       *bool
 	IsArchived       *bool
+
+	BudgetDailyMicroUSD   *int64
+	BudgetMonthlyMicroUSD *int64
+	MaxRetries            *int
+	NotifyOn              *string
+	NotifyEmail           *bool
+	NotifyWebhookURL      *string
 }
 
 type Bots struct{ pool *pgxpool.Pool }
@@ -61,25 +77,30 @@ func (b *Bots) Create(ctx context.Context, bot Bot) (Bot, error) {
 		bot.Color = "sage"
 	}
 	bot.RagEnabled = true
+	if bot.NotifyOn == "" {
+		bot.NotifyOn = "failure"
+	}
 	row := b.pool.QueryRow(ctx, `
-		INSERT INTO bots (user_id, name, emoji, color, instructions, model, temperature, top_p, max_output_tokens, reasoning, rag_enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+		INSERT INTO bots (user_id, name, emoji, color, instructions, model, temperature, top_p, max_output_tokens, reasoning, rag_enabled,
+			budget_daily_micro_usd, budget_monthly_micro_usd, max_retries, notify_on, notify_email, notify_webhook_url)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 		RETURNING id, emoji, color, is_archived, created_at, updated_at`,
 		bot.UserID, bot.Name, bot.Emoji, bot.Color, bot.Instructions, bot.Model, bot.Temperature,
-		bot.TopP, bot.MaxOutputTokens, SanitizeText(bot.Reasoning), bot.RagEnabled)
+		bot.TopP, bot.MaxOutputTokens, SanitizeText(bot.Reasoning), bot.RagEnabled,
+		bot.BudgetDailyMicroUSD, bot.BudgetMonthlyMicroUSD, bot.MaxRetries, bot.NotifyOn, bot.NotifyEmail, bot.NotifyWebhookURL)
 	err := row.Scan(&bot.ID, &bot.Emoji, &bot.Color, &bot.IsArchived, &bot.CreatedAt, &bot.UpdatedAt)
 	return bot, err
 }
 
 func (b *Bots) Get(ctx context.Context, userID, id string) (Bot, error) {
 	return scanBot(b.pool.QueryRow(ctx, `
-		SELECT id, user_id, name, emoji, color, instructions, model, temperature, top_p, max_output_tokens, reasoning, rag_enabled, is_archived, created_at, updated_at
+		SELECT id, user_id, name, emoji, color, instructions, model, temperature, top_p, max_output_tokens, reasoning, rag_enabled, is_archived, budget_daily_micro_usd, budget_monthly_micro_usd, max_retries, notify_on, notify_email, notify_webhook_url, created_at, updated_at
 		FROM bots WHERE id=$1 AND user_id=$2`, id, userID))
 }
 
 func (b *Bots) List(ctx context.Context, userID string) ([]Bot, error) {
 	rows, err := b.pool.Query(ctx, `
-		SELECT id, user_id, name, emoji, color, instructions, model, temperature, top_p, max_output_tokens, reasoning, rag_enabled, is_archived, created_at, updated_at
+		SELECT id, user_id, name, emoji, color, instructions, model, temperature, top_p, max_output_tokens, reasoning, rag_enabled, is_archived, budget_daily_micro_usd, budget_monthly_micro_usd, max_retries, notify_on, notify_email, notify_webhook_url, created_at, updated_at
 		FROM bots WHERE user_id=$1 AND is_archived=false ORDER BY updated_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -139,12 +160,32 @@ func (b *Bots) Update(ctx context.Context, userID, id string, p BotPatch) (Bot, 
 	if p.IsArchived != nil {
 		bot.IsArchived = *p.IsArchived
 	}
+	if p.BudgetDailyMicroUSD != nil {
+		bot.BudgetDailyMicroUSD = *p.BudgetDailyMicroUSD
+	}
+	if p.BudgetMonthlyMicroUSD != nil {
+		bot.BudgetMonthlyMicroUSD = *p.BudgetMonthlyMicroUSD
+	}
+	if p.MaxRetries != nil {
+		bot.MaxRetries = *p.MaxRetries
+	}
+	if p.NotifyOn != nil {
+		bot.NotifyOn = *p.NotifyOn
+	}
+	if p.NotifyEmail != nil {
+		bot.NotifyEmail = *p.NotifyEmail
+	}
+	if p.NotifyWebhookURL != nil {
+		bot.NotifyWebhookURL = *p.NotifyWebhookURL
+	}
 	row := b.pool.QueryRow(ctx, `
 		UPDATE bots SET name=$3, emoji=$4, color=$5, instructions=$6, model=$7, temperature=$8,
-			top_p=$9, max_output_tokens=$10, reasoning=$11, rag_enabled=$12, is_archived=$13, updated_at=now()
+			top_p=$9, max_output_tokens=$10, reasoning=$11, rag_enabled=$12, is_archived=$13,
+			budget_daily_micro_usd=$14, budget_monthly_micro_usd=$15, max_retries=$16, notify_on=$17, notify_email=$18, notify_webhook_url=$19, updated_at=now()
 		WHERE id=$1 AND user_id=$2 RETURNING created_at, updated_at`,
 		id, userID, bot.Name, bot.Emoji, bot.Color, bot.Instructions, bot.Model, bot.Temperature,
-		bot.TopP, bot.MaxOutputTokens, SanitizeText(bot.Reasoning), bot.RagEnabled, bot.IsArchived)
+		bot.TopP, bot.MaxOutputTokens, SanitizeText(bot.Reasoning), bot.RagEnabled, bot.IsArchived,
+		bot.BudgetDailyMicroUSD, bot.BudgetMonthlyMicroUSD, bot.MaxRetries, bot.NotifyOn, bot.NotifyEmail, bot.NotifyWebhookURL)
 	if err := row.Scan(&bot.CreatedAt, &bot.UpdatedAt); err != nil {
 		return Bot{}, err
 	}
@@ -171,7 +212,7 @@ func (b *Bots) Count(ctx context.Context, userID string) (int, error) {
 func scanBot(r interface{ Scan(...any) error }) (Bot, error) {
 	var bot Bot
 	err := r.Scan(&bot.ID, &bot.UserID, &bot.Name, &bot.Emoji, &bot.Color, &bot.Instructions, &bot.Model, &bot.Temperature,
-		&bot.TopP, &bot.MaxOutputTokens, &bot.Reasoning, &bot.RagEnabled, &bot.IsArchived, &bot.CreatedAt, &bot.UpdatedAt)
+		&bot.TopP, &bot.MaxOutputTokens, &bot.Reasoning, &bot.RagEnabled, &bot.IsArchived, &bot.BudgetDailyMicroUSD, &bot.BudgetMonthlyMicroUSD, &bot.MaxRetries, &bot.NotifyOn, &bot.NotifyEmail, &bot.NotifyWebhookURL, &bot.CreatedAt, &bot.UpdatedAt)
 	if errors.Is(err, pgxErrNoRows) {
 		return Bot{}, ErrNotFound
 	}

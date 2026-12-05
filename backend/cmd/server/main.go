@@ -359,6 +359,8 @@ func main() {
 		BotMemories:      storage.NewBotMemories(pool),
 		BotFiles:         storage.NewBotFiles(pool),
 		BotRuns:          storage.NewBotRuns(pool),
+		BotNotifications: storage.NewBotNotifications(pool),
+		UserLookup:       users,
 		BotRoutines:      storage.NewBotRoutines(pool),
 		Agent:            agent,
 		Rates:            rates,

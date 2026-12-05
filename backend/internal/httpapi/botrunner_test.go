@@ -95,7 +95,7 @@ func (f *fakeBotRuns) ClaimNext(context.Context) (*storage.BotRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, r := range f.rows {
-		if r.Status == "queued" {
+		if r.Status == "queued" && (r.RetryAt == nil || !r.RetryAt.After(time.Now())) {
 			r.Status = "running"
 			now := time.Now()
 			r.StartedAt = &now
@@ -124,17 +124,51 @@ func (f *fakeBotRuns) SetFinished(_ context.Context, id, status string, inTok, o
 	for _, r := range f.rows {
 		if r.ID == id {
 			r.Status = status
-			r.InputTokens = inTok
-			r.OutputTokens = outTok
-			r.Requests = reqs
-			r.CostMicroUsd = costMicros
+			r.InputTokens += inTok
+			r.OutputTokens += outTok
+			r.Requests += reqs
+			r.CostMicroUsd += costMicros
 			r.Error = runErr
+			r.RetryAt = nil
 			now := time.Now()
 			r.FinishedAt = &now
 			return nil
 		}
 	}
 	return storage.ErrNotFound
+}
+
+func (f *fakeBotRuns) SetRetry(_ context.Context, id string, attempt int, notBefore time.Time, inTok, outTok, reqs int, costMicros int64, runErr string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.rows {
+		if r.ID == id {
+			r.Status = "queued"
+			r.Attempt = attempt
+			r.RetryAt = &notBefore
+			r.Error = runErr
+			r.StartedAt = nil
+			r.InputTokens += inTok
+			r.OutputTokens += outTok
+			r.Requests += reqs
+			r.CostMicroUsd += costMicros
+			return nil
+		}
+	}
+	return storage.ErrNotFound
+}
+
+// SpendSince sums the bot's run cost for runs created at or after since.
+func (f *fakeBotRuns) SpendSince(_ context.Context, botID string, since time.Time) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var n int64
+	for _, r := range f.rows {
+		if r.BotID == botID && r.CreatedAt != nil && !r.CreatedAt.Before(since) {
+			n += r.CostMicroUsd
+		}
+	}
+	return n, nil
 }
 
 func (f *fakeBotRuns) UpdateActivity(_ context.Context, id string, activity []byte) error {
@@ -194,6 +228,7 @@ type fakeBotAgent struct {
 	lastResolutions map[string]golem.Approval
 	lastHistory     []model.Message
 	lastSystem      string
+	lastSpec        chat.RunSpec
 }
 
 func (f *fakeBotAgent) next() (chat.Outcome, error) {
@@ -212,6 +247,7 @@ func (f *fakeBotAgent) Run(_ context.Context, _ chat.Deps, history []model.Messa
 	f.lastPrompt = prompt
 	f.lastHistory = history
 	f.lastSystem = spec.SystemPrompt
+	f.lastSpec = spec
 	return f.next()
 }
 

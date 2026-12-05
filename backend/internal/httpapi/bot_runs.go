@@ -40,6 +40,10 @@ type botRunDTO struct {
 	CreatedAt      *string          `json:"createdAt"`
 	StartedAt      *string          `json:"startedAt"`
 	FinishedAt     *string          `json:"finishedAt"`
+	// Attempt is the retry count so far (0 = first attempt); RetryAt is when
+	// a requeued retry becomes eligible.
+	Attempt int     `json:"attempt"`
+	RetryAt *string `json:"retryAt"`
 }
 
 func formatTimePtr(t *time.Time) *string {
@@ -66,6 +70,7 @@ func toBotRunDTO(run storage.BotRun) botRunDTO {
 		Requests: run.Requests, CostUSD: float64(run.CostMicroUsd) / 1e6,
 		CreatedAt: formatTimePtr(run.CreatedAt), StartedAt: formatTimePtr(run.StartedAt),
 		FinishedAt: formatTimePtr(run.FinishedAt),
+		Attempt:    run.Attempt, RetryAt: formatTimePtr(run.RetryAt),
 	}
 }
 
@@ -116,6 +121,10 @@ func (s *Server) handleCreateBotTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if denial := s.budgetDenialFor(r.Context(), userID); denial != nil {
+		writeBudgetDenial(w, denial)
+		return
+	}
+	if denial := s.botBudgetDenialFor(r.Context(), bot); denial != nil {
 		writeBudgetDenial(w, denial)
 		return
 	}

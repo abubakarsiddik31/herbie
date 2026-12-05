@@ -233,8 +233,29 @@ export interface Bot {
   ragEnabled: boolean;
   isArchived: boolean;
   conversationId: string | null;
+  /** Operations: spend caps in USD (0 = unlimited), automatic retries, alerts. */
+  budgetDailyUsd?: number;
+  budgetMonthlyUsd?: number;
+  maxRetries?: number;
+  notifyOn?: BotNotifyOn;
+  notifyEmail?: boolean;
+  notifyWebhookUrl?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type BotNotifyOn = "none" | "failure" | "always";
+
+/** One run-inbox entry: a finished, failed or budget-stopped bot run. */
+export interface BotNotification {
+  id: string;
+  botId: string;
+  runId: string;
+  kind: "run_succeeded" | "run_failed" | "budget_stopped";
+  title: string;
+  body: string;
+  readAt: string | null;
+  createdAt: string;
 }
 
 export type BotRunStatus =
@@ -270,6 +291,9 @@ export interface BotRun {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+  /** Automatic retries so far; a queued run with attempt > 0 is backing off until retryAt. */
+  attempt?: number;
+  retryAt?: string | null;
 }
 
 export interface PendingCall {
