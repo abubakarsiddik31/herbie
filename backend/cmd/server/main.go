@@ -295,6 +295,26 @@ func main() {
 		log.Info("voice enabled", "stt", cfg.Voice.STTModel, "tts", cfg.Voice.TTSModel)
 	}
 
+	// Images need object storage for the bytes. Probe (and create) the bucket
+	// when RAG has not already, so a missing MinIO turns the feature off
+	// instead of failing every generation.
+	var imageStore httpapi.ImageStore
+	if !cfg.Image.Disabled && objects != nil {
+		ready := true
+		if minioStore, ok := objects.(*storage.MinIOStore); ok && !cfg.RAG.Enabled {
+			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if err := minioStore.EnsureBucket(probeCtx); err != nil {
+				log.Warn("image generation off: object store unavailable", "err", err)
+				ready = false
+			}
+			cancel()
+		}
+		if ready {
+			imageStore = storage.NewImages(pool)
+			log.Info("image generation available", "openai", cfg.Image.OpenAIModel, "gemini", cfg.Image.GeminiModel)
+		}
+	}
+
 	// Per-model ledger rates from the catalog; the env rates stay as the
 	// fallback for models without a catalog entry.
 	byModel := make(map[string]cost.Rates, len(chat.Catalog())+1)
@@ -427,6 +447,7 @@ func main() {
 		Vault:            vaultRing,
 		Vectors:          vectors,
 		Objects:          objects,
+		Images:           imageStore,
 		Account:          storage.NewAccounts(pool),
 		Ready:            readyChecker,
 		Metrics:          metrics,

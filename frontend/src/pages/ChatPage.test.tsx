@@ -467,6 +467,54 @@ describe("ChatPage conversation actions", () => {
   });
 });
 
+describe("ChatPage generated images", () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2]);
+
+  function stubObjectUrls() {
+    URL.createObjectURL = vi.fn(() => "blob:chat-image");
+    URL.revokeObjectURL = vi.fn();
+  }
+
+  it("shows images a run generated under the assistant message", async () => {
+    stubObjectUrls();
+    server.use(
+      http.get("*/api/conversations/c1", () =>
+        HttpResponse.json(detail({ activeLeafId: "a1" }, [
+          message({ id: "u1", role: "user", content: "draw a fox" }),
+          message({ id: "a1", role: "assistant", content: "Here is your fox.", generatedImages: [{ id: "img1" }] }),
+        ])),
+      ),
+      http.get("*/api/images/img1/content", () => new HttpResponse(png, { headers: { "Content-Type": "image/png" } })),
+    );
+    renderChat();
+    expect(await screen.findByText("Here is your fox.")).toBeInTheDocument();
+    const gallery = await screen.findByTestId("generated-images");
+    expect(await within(gallery).findByAltText("Generated image")).toHaveAttribute("src", "blob:chat-image");
+  });
+
+  it("attaches a gallery image from ?attachImage= and clears the param", async () => {
+    stubObjectUrls();
+    server.use(
+      http.get("*/api/images/img9/content", () => new HttpResponse(png, { headers: { "Content-Type": "image/png" } })),
+    );
+    renderChat("/chat?attachImage=img9");
+    expect(await screen.findByAltText("herbie-img9.png")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove herbie-img9.png" })).toBeInTheDocument();
+  });
+
+  it("reports an image that can no longer be attached", async () => {
+    stubObjectUrls();
+    const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+    server.use(
+      http.get("*/api/images/gone/content", () =>
+        HttpResponse.json({ error: { code: "not_found", message: "image not found" } }, { status: 404 }),
+      ),
+    );
+    renderChat("/chat?attachImage=gone");
+    await waitFor(() => expect(error).toHaveBeenCalledWith("image not found"));
+  });
+});
+
 describe("ChatPage artifacts", () => {
   it("prefills the composer with the artifact when asked to revise it", async () => {
     const user = userEvent.setup();

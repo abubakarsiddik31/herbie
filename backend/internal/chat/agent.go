@@ -27,6 +27,9 @@ type Deps struct {
 	SaveMemory     func(ctx context.Context, fact string) error
 	RecordSearch   func(ctx context.Context, query, kind, provider string, resultsCount int, durationMs int64)
 	AddWebSources  func(results []websearch.Result)
+	// Images backs the image tools for the run's conversation; nil when the
+	// feature is off.
+	Images *ImageOps
 	// BotID and BotFS identify a bot run and its file workspace. Both stay
 	// zero for human chats; the workspace tools then refuse to run.
 	BotID string
@@ -296,6 +299,7 @@ func promptFor(spec RunSpec, tools []tool.Tool[Deps]) string {
 	}
 	hasDocSearch := false
 	hasWebSearch := false
+	hasImages := false
 	for _, t := range tools {
 		if t.Name == SearchToolName || t.Name == ListDocumentsToolName || t.Name == ReadDocumentToolName {
 			hasDocSearch = true
@@ -303,12 +307,18 @@ func promptFor(spec RunSpec, tools []tool.Tool[Deps]) string {
 		if t.Name == WebSearchToolName {
 			hasWebSearch = true
 		}
+		if t.Name == GenerateImageToolName {
+			hasImages = true
+		}
 	}
 	if hasDocSearch {
 		prompt += citationRules + retrievalGuidance
 	}
 	if hasWebSearch {
 		prompt += webSearchGuidance
+	}
+	if hasImages {
+		prompt += imageGuidance
 	}
 	return prompt
 }

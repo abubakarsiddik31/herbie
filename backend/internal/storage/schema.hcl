@@ -2466,6 +2466,109 @@ table "app_settings" {
   }
 }
 
+table "generated_images" {
+  schema = schema.public
+  column "id" {
+    type    = uuid
+    null    = false
+    default = sql("gen_random_uuid()")
+  }
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "conversation_id" {
+    type = uuid
+    null = true
+  }
+  column "project_id" {
+    type = uuid
+    null = true
+  }
+  column "source_image_id" {
+    type = uuid
+    null = true
+  }
+  column "object_key" {
+    type = text
+    null = false
+  }
+  column "media_type" {
+    type = text
+    null = false
+  }
+  column "size_bytes" {
+    type = bigint
+    null = false
+  }
+  column "prompt" {
+    type = text
+    null = false
+  }
+  column "revised_prompt" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "provider" {
+    type = text
+    null = false
+  }
+  column "model" {
+    type = text
+    null = false
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  foreign_key "generated_images_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "generated_images_conversation_id_fkey" {
+    columns     = [column.conversation_id]
+    ref_columns = [table.conversations.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "generated_images_project_id_fkey" {
+    columns     = [column.project_id]
+    ref_columns = [table.projects.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "generated_images_source_image_id_fkey" {
+    columns     = [column.source_image_id]
+    ref_columns = [table.generated_images.column.id]
+    on_delete   = SET_NULL
+  }
+  index "idx_generated_images_user" {
+    on {
+      column = column.user_id
+    }
+    on {
+      column = column.created_at
+      desc   = true
+    }
+    on {
+      column = column.id
+      desc   = true
+    }
+  }
+  index "idx_generated_images_conversation" {
+    columns = [column.conversation_id]
+    where   = "conversation_id IS NOT NULL"
+  }
+  index "idx_generated_images_project" {
+    columns = [column.project_id]
+    where   = "project_id IS NOT NULL"
+  }
+}
+
 table "research_runs" {
   schema = schema.public
   column "id" {

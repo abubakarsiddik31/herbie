@@ -210,6 +210,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, _ := userIDFrom(r.Context())
 	id := r.PathValue("id")
+	s.purgeImageObjects(r.Context(), userID, "", id)
 	err := s.deps.Projects.Delete(r.Context(), id, userID)
 	if errors.Is(err, storage.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "project not found")

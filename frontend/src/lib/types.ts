@@ -34,6 +34,8 @@ export interface ChatMessage {
   truncated: boolean; createdAt: string;
   streaming?: boolean; error?: string;
   images?: { mediaType: string; dataUrl: string }[];
+  /** Gallery images the run created before this answer. */
+  generatedImages?: { id: string }[];
   usage?: MessageUsage;
   sources?: Source[];
   branch?: { count: number; index: number; ids: string[] };

@@ -181,6 +181,10 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Docs != nil {
 		docs, _ = s.deps.Docs.List(r.Context(), userID)
 	}
+	var imageKeys []string
+	if s.deps.Images != nil {
+		imageKeys, _ = s.deps.Images.ObjectKeys(r.Context(), userID, "", "")
+	}
 	err := s.deps.Account.Delete(r.Context(), userID, req.Password)
 	switch {
 	case errors.Is(err, auth.ErrInvalidPassword):
@@ -202,6 +206,13 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	// retry queue in this single-process deployment).
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 	defer cancel()
+	if s.deps.Objects != nil {
+		for _, key := range imageKeys {
+			if err := s.deps.Objects.Delete(cleanupCtx, key); err != nil && s.deps.Log != nil {
+				s.deps.Log.Warn("account cleanup: image delete failed", "key", key, "err", err)
+			}
+		}
+	}
 	for _, doc := range docs {
 		if doc.ObjectKey != "" && s.deps.Objects != nil {
 			for _, key := range []string{doc.ObjectKey, string(rag.ParsedObjectKey(doc.ObjectKey))} {

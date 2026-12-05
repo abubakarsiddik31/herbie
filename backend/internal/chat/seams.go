@@ -16,6 +16,7 @@ var coreToolNames = map[string]bool{
 	SearchToolName: true, ListDocumentsToolName: true, ReadDocumentToolName: true,
 	WebSearchToolName: true, RememberToolName: true, DeepResearchToolName: true, ResearchStatusToolName: true,
 	WriteFileToolName: true, ReadFileToolName: true, ListFilesToolName: true, DeleteFileToolName: true,
+	GenerateImageToolName: true, EditImageToolName: true, ViewImageToolName: true,
 }
 
 // splitTools separates the always-advertised tools from those hidden behind

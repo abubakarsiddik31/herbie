@@ -41,7 +41,7 @@ func (f *fakeAccount) Delete(_ context.Context, userID, password string) error {
 	return f.deleteErr
 }
 
-func newAccountHandler(t *testing.T, acct *fakeAccount, docs *fakeDocs, vecs *fakeVectors, objs *fakeObjects) (http.Handler, string, string) {
+func newAccountHandler(t *testing.T, acct *fakeAccount, docs *fakeDocs, vecs *fakeVectors, objs *fakeObjects, tweaks ...func(*ServerDeps)) (http.Handler, string, string) {
 	t.Helper()
 	users := authtest.NewFakeUsers()
 	refresh := authtest.NewFakeRefreshStore()
@@ -52,7 +52,7 @@ func newAccountHandler(t *testing.T, acct *fakeAccount, docs *fakeDocs, vecs *fa
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewServer(ServerDeps{
+	deps := ServerDeps{
 		Cfg: config.Config{
 			FrontendOrigin:      "http://localhost:5173",
 			AppURL:              "http://localhost:5173",
@@ -66,7 +66,11 @@ func newAccountHandler(t *testing.T, acct *fakeAccount, docs *fakeDocs, vecs *fa
 		Docs:     docs,
 		Vectors:  vecs,
 		Objects:  objs,
-	})
+	}
+	for _, tweak := range tweaks {
+		tweak(&deps)
+	}
+	h := NewServer(deps)
 	rec := doJSON(h, http.MethodPost, "/api/auth/register", "", map[string]string{
 		"email": "acct@test.dev", "password": "longenough1",
 	})

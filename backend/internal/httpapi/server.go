@@ -110,6 +110,12 @@ type ServerDeps struct {
 	MCPServers MCPServerStore
 	Vectors    rag.VectorStore
 	Objects    storage.ObjectStore
+	// Images is the generated-image gallery. Nil = image generation is off
+	// (the tools are not registered and the gallery API answers empty/503).
+	// It also needs Objects to hold the bytes.
+	Images ImageStore
+	// ImageHTTP overrides the image providers' HTTP client (tests).
+	ImageHTTP *http.Client
 	// Account handles data export and account deletion. Nil = feature off.
 	Account AccountStore
 	// Ready serves /readyz. Nil reports ready with no checks.
@@ -313,6 +319,11 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("GET /api/voice/config", s.handleVoiceConfig)
 	authed.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
 	authed.HandleFunc("POST /api/voice/speech", s.handleVoiceSpeech)
+	authed.HandleFunc("GET /api/images/config", s.handleImageConfig)
+	authed.HandleFunc("GET /api/images", s.handleListImages)
+	authed.HandleFunc("POST /api/images/generate", s.handleGenerateImage)
+	authed.HandleFunc("GET /api/images/{id}/content", s.handleImageContent)
+	authed.HandleFunc("DELETE /api/images/{id}", s.handleDeleteImage)
 	authed.HandleFunc("GET /api/usage/summary", s.handleUsageSummary)
 	authed.HandleFunc("GET /api/usage/budget", s.handleUsageBudget)
 	authed.HandleFunc("POST /api/documents", s.handleUploadDocument)
