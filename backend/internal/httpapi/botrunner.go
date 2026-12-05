@@ -334,6 +334,8 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 		return
 	}
 	spec := s.runSpecFor(parent, conv)
+	// Skills matching the task (and any /skill it names) ride the system prompt.
+	spec = s.withSkills(parent, run.UserID, spec, run.Task, true)
 	// Admission precedes the prompt row so a refused run leaves no orphan
 	// task behind. The hold covers one Run or RunDeferred and is freed once
 	// its usage is in the ledger; a run parked on approvals holds nothing.

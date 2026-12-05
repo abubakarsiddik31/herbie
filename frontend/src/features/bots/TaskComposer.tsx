@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { Loader2, Send } from "lucide-react";
 import type { Bot } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { useEnqueueTask } from "@/features/bots/useBots";
+import { useSkillSlash } from "@/features/skills/useSkillSlash";
 
 interface Props {
   bot: Bot;
@@ -16,6 +17,9 @@ interface Props {
 export function TaskComposer({ bot, runActive }: Props) {
   const enqueue = useEnqueueTask(bot.id);
   const [task, setTask] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // "/" opens the skill picker; the bot also picks matching skills up on its own.
+  const skillSlash = useSkillSlash({ value: task, setValue: setTask, textareaRef });
 
   function submit() {
     const trimmed = task.trim();
@@ -37,6 +41,7 @@ export function TaskComposer({ bot, runActive }: Props) {
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (skillSlash.onKeyDown(e)) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault();
       submit();
@@ -44,10 +49,15 @@ export function TaskComposer({ bot, runActive }: Props) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="rounded-2xl border border-border/80 bg-muted/20 p-3">
+    <form onSubmit={handleSubmit} className="relative rounded-2xl border border-border/80 bg-muted/20 p-3">
+      {skillSlash.menu}
       <textarea
+        ref={textareaRef}
         value={task}
-        onChange={(e) => setTask(e.target.value)}
+        onChange={(e) => {
+          setTask(e.target.value);
+          skillSlash.onChange(e.target.value, e.target.selectionStart);
+        }}
         onKeyDown={handleKeyDown}
         rows={2}
         disabled={runActive}

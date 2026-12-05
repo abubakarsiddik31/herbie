@@ -25,8 +25,10 @@ type Deps struct {
 	ListDocs       ListDocsFunc
 	ReadDoc        ReadDocFunc
 	SaveMemory     func(ctx context.Context, fact string) error
-	RecordSearch   func(ctx context.Context, query, kind, provider string, resultsCount int, durationMs int64)
-	AddWebSources  func(results []websearch.Result)
+	// SaveSkill backs the save_skill tool for bot runs; nil elsewhere.
+	SaveSkill     SaveSkillFunc
+	RecordSearch  func(ctx context.Context, query, kind, provider string, resultsCount int, durationMs int64)
+	AddWebSources func(results []websearch.Result)
 	// Images backs the image tools for the run's conversation; nil when the
 	// feature is off.
 	Images *ImageOps
