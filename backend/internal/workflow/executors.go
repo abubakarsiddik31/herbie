@@ -565,11 +565,59 @@ func executeDiscordAction(ctx context.Context, node Node, evalCtx *EvalContext, 
 	return map[string]any{"ok": true, "response": string(b)}, "", nil
 }
 
+// blockedResponseHeaders are X-* names that still must not be user-controlled.
+var blockedResponseHeaders = map[string]bool{
+	"x-frame-options":        true,
+	"x-content-type-options": true,
+	"x-xss-protection":       true,
+	"x-real-ip":              true,
+	"x-http-method-override": true,
+	"x-forwarded-for":        true,
+	"x-forwarded-host":       true,
+	"x-forwarded-proto":      true,
+	"x-accel-redirect":       true,
+	"x-sendfile":             true,
+	"x-accel-buffering":      true,
+	"x-accel-limit-rate":     true,
+}
+
+// SafeResponseHeaders filters webhook_response headers to a conservative
+// allowlist: Content-Type, Cache-Control and custom X-* headers. Anything
+// that can set cookies, redirect, or alter CORS/CSP/hop-by-hop behaviour on
+// the app origin (Set-Cookie, Location, Access-Control-*, Content-Security-
+// Policy, ...) is dropped.
+func SafeResponseHeaders(in map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range in {
+		name := strings.ToLower(strings.TrimSpace(k))
+		if strings.ContainsAny(k, "\r\n:") || strings.ContainsAny(v, "\r\n") {
+			continue
+		}
+		switch {
+		case name == "content-type", name == "cache-control":
+		case strings.HasPrefix(name, "x-") && !blockedResponseHeaders[name]:
+		default:
+			continue
+		}
+		out[strings.TrimSpace(k)] = v
+	}
+	return out
+}
+
+// SafeResponseStatus keeps 2xx/4xx/5xx; redirects and informational codes
+// fall back to 200.
+func SafeResponseStatus(status int) int {
+	if (status >= 200 && status < 300) || (status >= 400 && status < 600) {
+		return status
+	}
+	return 200
+}
+
 func executeWebhookResponse(_ context.Context, node Node, evalCtx *EvalContext, _ *ExecutionEnvironment) (any, string, error) {
 	status := 200
 	if rawStatus, ok := node.Data["statusCode"]; ok {
 		if s, ok := toFloat(rawStatus); ok && s > 0 {
-			status = int(s)
+			status = SafeResponseStatus(int(s))
 		}
 	}
 
@@ -583,7 +631,7 @@ func executeWebhookResponse(_ context.Context, node Node, evalCtx *EvalContext, 
 
 	return map[string]any{
 		"statusCode": status,
-		"headers":    headers,
+		"headers":    SafeResponseHeaders(headers),
 		"body":       resolvedBody,
 	}, "", nil
 }

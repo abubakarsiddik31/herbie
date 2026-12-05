@@ -156,6 +156,7 @@ export function SharedPage() {
                     <StreamingText
                       content={m.content}
                       streaming={false}
+                      untrusted
                       citations={
                         activeSources.length > 0 ? { sources: activeSources } : undefined
                       }

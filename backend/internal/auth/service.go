@@ -96,6 +96,8 @@ type UserStore interface {
 	ByEmail(ctx context.Context, email string) (UserRecord, error)
 	ByID(ctx context.Context, id string) (UserRecord, error)
 	SetEmailVerified(ctx context.Context, userID string, at time.Time) error
+	// ClearPassword removes the password hash so only OAuth/reset can sign in.
+	ClearPassword(ctx context.Context, userID string) error
 }
 
 type RefreshStore interface {
@@ -339,6 +341,19 @@ func (s *Service) ResolveOAuthUser(ctx context.Context, provider, subject, email
 		return UserRecord{}, err
 	}
 	if existing, err := s.users.ByEmail(ctx, email); err == nil {
+		// Pre-hijack defence: an unverified account may have been registered by
+		// someone who does not own the mailbox. Before the real owner's identity
+		// is linked, drop the squatter's password and every live session.
+		if !existing.Verified() {
+			if err := s.users.ClearPassword(ctx, existing.ID); err != nil {
+				return UserRecord{}, err
+			}
+			if err := s.refresh.RevokeAll(ctx, existing.ID); err != nil {
+				return UserRecord{}, err
+			}
+			existing.PasswordHash = ""
+			existing.HasPassword = false
+		}
 		if err := s.oauth.LinkProvider(ctx, existing.ID, provider, subject); err != nil {
 			return UserRecord{}, err
 		}
@@ -555,23 +570,25 @@ func (s *Service) IssuePasswordReset(ctx context.Context, email string) (token, 
 }
 
 // ResetPassword spends the token, replaces the password, marks the email
-// verified, and revokes every session in one transaction.
-func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) error {
+// verified, and revokes every session in one transaction. It returns the
+// affected user id so callers can attribute the event.
+func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) (string, error) {
 	if len(newPassword) < 10 {
-		return ErrWeakPassword
+		return "", ErrWeakPassword
 	}
 	hash, err := HashPassword(newPassword)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if s.authTokens == nil {
-		return ErrInvalidToken
+		return "", ErrInvalidToken
 	}
-	if _, err := s.authTokens.ConsumeReset(ctx, HashRefreshToken(token), hash, time.Now()); err != nil {
+	userID, err := s.authTokens.ConsumeReset(ctx, HashRefreshToken(token), hash, time.Now())
+	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
-			return ErrInvalidToken
+			return "", ErrInvalidToken
 		}
-		return err
+		return "", err
 	}
-	return nil
+	return userID, nil
 }

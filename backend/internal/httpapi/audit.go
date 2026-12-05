@@ -113,6 +113,8 @@ func (s *Server) audited(spec auditSpec, next http.Handler) http.Handler {
 			body = peekBody(r)
 		}
 		actor, _ := userIDFrom(r.Context())
+		target := &auditTarget{}
+		r = r.WithContext(context.WithValue(r.Context(), auditTargetKey{}, target))
 		aw := &auditWriter{ResponseWriter: w, status: http.StatusOK}
 
 		defer func() {
@@ -120,6 +122,9 @@ func (s *Server) audited(spec auditSpec, next http.Handler) http.Handler {
 			status := aw.status
 			if rec != nil {
 				status = http.StatusInternalServerError
+			}
+			if actor == "" {
+				actor = target.userID
 			}
 			s.recordPrivileged(r, spec, actor, status, aw, body, start)
 			if rec != nil {
@@ -284,4 +289,16 @@ func (a auditRecorder) RecordToolAudit(ctx context.Context, entry storage.ToolAu
 			"status", entry.Status, "err", err)
 	}
 	return err
+}
+
+// auditTarget lets an unauthenticated handler (password reset) name the
+// account it acted on, so the audit row is attributable.
+type auditTarget struct{ userID string }
+
+type auditTargetKey struct{}
+
+func setAuditTarget(r *http.Request, userID string) {
+	if t, ok := r.Context().Value(auditTargetKey{}).(*auditTarget); ok {
+		t.userID = userID
+	}
 }
