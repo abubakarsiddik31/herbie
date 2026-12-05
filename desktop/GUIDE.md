@@ -16,19 +16,30 @@ desktop/
   crates/herbie-desktop-core/  PURE RUST policy + validation. No tauri dependency.
     src/server_url.rs          server URL validation
     src/nav.rs                 navigation policy (allow / external / block)
-    src/deeplink.rs            herbie:// parsing
+    src/deeplink.rs            herbie:// parsing (+ shared in-app path charset)
+    src/shortcut.rs            global-shortcut string validation
+    src/notify.rs              notification request validation + rate limiter
+    src/window_state.rs        persisted geometry + off-screen restore guard
     src/config.rs              config.json load/save (atomic)
     src/secrets.rs             SecretKey, SecretStore trait, MemoryStore
     src/error.rs               AppError (the only error the webview sees)
     tests/security_policy.rs   static lint of tauri.conf.json + capabilities + IPC lists
+                               (+ the runtime notification-scope exception)
   src-tauri/                 THIN glue (needs WebKit/WebView2 to compile)
     build.rs                   IPC command allowlist (app manifest)
-    capabilities/main-local.json   the only capability; local pages only
+    capabilities/main-local.json   the only static capability; local pages only
     tauri.conf.json            CSP, bundle, deep-link, updater
     src/lib.rs                 builder, window, nav hooks, deep links, plugins
     src/commands.rs            IPC commands
     src/state.rs menu.rs keychain.rs updater.rs
-  ui/                        bundled connect page (plain HTML/JS/CSS, eslint-checked)
+    src/tray.rs                tray icon + its menu (best-effort)
+    src/notify.rs              notification bridge + the runtime ACL scope
+    src/shortcut.rs            global shortcut registration + conflict handling
+    src/connectivity.rs        server reachability probe, offline-screen flow
+    src/window_state.rs        save/apply the persisted geometry
+  ui/                        bundled pages (plain HTML/JS/CSS, eslint-checked)
+    index.html                 connect page
+    offline.html               unreachable-server screen (retry / change server)
   scripts/check.sh           what `make desktop-check` runs
   package.json               @tauri-apps/cli + eslint only
 ```
@@ -107,6 +118,17 @@ the user did not pick through a native dialog; return secret values; add a
 command that remote pages could use (the capability has no `remote` block —
 keep it that way).
 
+**One documented exception:** `notify` may also be called while the main
+window shows the configured server origin, because the SPA raises native
+notifications through the injected `window.Notification` shim
+(`src-tauri/src/notify.rs`). The grant is added at runtime — one capability,
+one command, one window, exactly the validated server origin (needs the tauri
+`dynamic-acl` feature) — and the command re-checks the caller's origin against
+the live config. `tests/security_policy.rs::runtime_notification_scope_is_minimal`
+pins this: no second runtime capability, no static `remote` block, no other
+file calling `add_capability`. If you need another remote exception, stop and
+write an ADR first.
+
 ## 4. Error handling
 
 - Commands return `Result<T, AppError>` (`{ code, message }`, codes:
@@ -134,6 +156,7 @@ dir; Info in release, Debug in dev).
 | What | Where | Notes |
 | --- | --- | --- |
 | Server URL, trusted hosts | `config.json` in app-config dir | non-secret; validated on load *and* save; atomic write |
+| Close-to-tray, global shortcut, window geometry | `config.json` | geometry = physical px, re-validated against current monitors on restore; shortcut validated by `core::shortcut`, read at startup |
 | Credentials / tokens | OS keychain via `SecretStore` | closed `SecretKey` enum; never returned to the webview |
 | Session cookie | platform webview data dir | managed by the web app/server |
 | Runtime state | `AppState` (`app.manage`) | `Mutex<Config>`; mutate via `update_config` (persist-then-swap) |
@@ -246,3 +269,9 @@ maintainer sign-off.
 - macOS needs the Edit menu for copy/paste shortcuts; do not remove it.
 - Dev deep links on Linux/Windows are registered at runtime in debug builds;
   packaged builds register `herbie://` via the installer.
+- Tray icon, global shortcut and native notifications are **best-effort**:
+  headless desktops (CI's xvfb) and desktops without a tray may refuse them;
+  the app logs a warning and runs on. Never fail startup for them.
+- The `window.Notification` shim replaces whatever the webview provides so
+  notifications behave identically on all platforms; it must keep failing
+  closed (silent no-op) when the IPC is denied.

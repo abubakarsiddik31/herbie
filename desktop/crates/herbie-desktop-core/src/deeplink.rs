@@ -29,7 +29,7 @@ pub fn parse(input: &str) -> Result<DeepLink, AppError> {
     match url.host_str() {
         Some("open") => {
             let path = url.path();
-            validate_path(path)?;
+            validate_target_path(path)?;
             Ok(DeepLink::Open {
                 path: path.to_owned(),
             })
@@ -50,7 +50,10 @@ pub fn parse(input: &str) -> Result<DeepLink, AppError> {
 
 /// Paths are restricted to a conservative charset so a link cannot smuggle
 /// `//host` (protocol-relative), `..` segments, backslashes or encoded tricks.
-fn validate_path(path: &str) -> Result<(), AppError> {
+///
+/// Also used for every other in-app navigation target that originates from
+/// untrusted input (e.g. notification click paths).
+pub fn validate_target_path(path: &str) -> Result<(), AppError> {
     let ok = !path.is_empty()
         && path.len() <= MAX_PATH_LEN
         && path.starts_with('/')

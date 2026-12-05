@@ -5,12 +5,19 @@
 //! Service on headless Linux must not brick the app. Credentials *do* go to
 //! the keychain (see `secrets`).
 
-use crate::{server_url::ServerUrl, AppError};
+use crate::{
+    server_url::ServerUrl,
+    shortcut,
+    window_state::{self, WindowState},
+    AppError,
+};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::Path};
 
 const MAX_TRUSTED_HOSTS: usize = 32;
 
+/// Non-secret persisted settings (`config.json` in the OS app-config dir).
+/// Nothing here may ever hold credentials: see `secrets`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -18,6 +25,13 @@ pub struct Config {
     /// Extra https hosts (e.g. an SSO provider) allowed to load in the app
     /// window. Hostnames only, lowercase.
     pub trusted_hosts: Vec<String>,
+    /// Hide to the tray icon instead of exiting when the window is closed.
+    pub close_to_tray: bool,
+    /// Last window geometry (physical px), revalidated before use.
+    pub window: Option<WindowState>,
+    /// Global accelerator that shows/focuses the window, e.g.
+    /// `CommandOrControl+Shift+Space`. `None` uses [`shortcut::DEFAULT_SHORTCUT`].
+    pub global_shortcut: Option<String>,
 }
 
 impl Config {
@@ -28,11 +42,24 @@ impl Config {
             .and_then(|s| ServerUrl::parse(s).ok())
     }
 
+    /// The configured shortcut or the built-in default.
+    pub fn shortcut_or_default(&self) -> String {
+        self.global_shortcut
+            .clone()
+            .unwrap_or_else(|| shortcut::DEFAULT_SHORTCUT.to_owned())
+    }
+
     /// Drop anything invalid so a hand-edited file can never inject policy.
     fn sanitize(mut self) -> Self {
         self.server_url = self.server().map(|s| s.as_string());
         self.trusted_hosts.retain(|h| valid_host(h));
         self.trusted_hosts.truncate(MAX_TRUSTED_HOSTS);
+        self.window = self.window.filter(window_state::is_sane);
+        if let Some(s) = &self.global_shortcut {
+            if shortcut::validate_shortcut(s).is_err() {
+                self.global_shortcut = None;
+            }
+        }
         self
     }
 }
@@ -100,6 +127,7 @@ mod tests {
         let c = Config {
             server_url: Some("https://herbie.example.com/".into()),
             trusted_hosts: vec!["sso.example.org".into()],
+            ..Config::default()
         };
         save(&p, &c).unwrap();
         let (loaded, warn) = load(&p);
@@ -135,5 +163,56 @@ mod tests {
         let (c, _) = load(&p);
         assert_eq!(c.server_url, None);
         assert_eq!(c.trusted_hosts, vec!["ok.example.com".to_owned()]);
+    }
+
+    #[test]
+    fn new_settings_roundtrip_and_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        let c = Config {
+            server_url: Some("https://herbie.example.com".into()),
+            close_to_tray: true,
+            window: Some(WindowState {
+                x: -600,
+                y: 100,
+                width: 1280,
+                height: 840,
+                maximized: false,
+            }),
+            global_shortcut: Some("Ctrl+Alt+H".into()),
+            ..Config::default()
+        };
+        save(&p, &c).unwrap();
+        let (loaded, warn) = load(&p);
+        assert!(warn.is_none());
+        assert!(loaded.close_to_tray);
+        assert_eq!(loaded.window, c.window);
+        assert_eq!(
+            loaded.shortcut_or_default(),
+            "Ctrl+Alt+H",
+            "an explicit shortcut is kept"
+        );
+
+        // Missing fields fall back to defaults.
+        let (d, _) = load(&dir.path().join("other.json"));
+        assert!(!d.close_to_tray);
+        assert_eq!(d.window, None);
+        assert_eq!(d.shortcut_or_default(), shortcut::DEFAULT_SHORTCUT);
+    }
+
+    #[test]
+    fn unsane_window_state_and_shortcuts_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        fs::write(
+            &p,
+            r#"{"window":{"x":0,"y":0,"width":10,"height":10,"maximized":false},"global_shortcut":"Ctrl+../../etc/passwd"}"#,
+        )
+        .unwrap();
+        let (c, warn) = load(&p);
+        assert!(warn.is_none(), "fields are valid JSON, just nonsense");
+        assert_eq!(c.window, None);
+        assert_eq!(c.global_shortcut, None);
+        assert_eq!(c.shortcut_or_default(), shortcut::DEFAULT_SHORTCUT);
     }
 }
