@@ -29,6 +29,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/voice"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/weaviate"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 	"github.com/abubakarsiddik31/golem/model"
@@ -286,6 +287,14 @@ func main() {
 		log.Info("web search enabled", "provider", cfg.WebSearch.Provider)
 	}
 
+	var sttProvider voice.Transcriber
+	var ttsProvider voice.Synthesizer
+	if cfg.Voice.Enabled() {
+		vp := voice.NewOpenAI(cfg.Voice, nil)
+		sttProvider, ttsProvider = vp.STT(), vp.TTS()
+		log.Info("voice enabled", "stt", cfg.Voice.STTModel, "tts", cfg.Voice.TTSModel)
+	}
+
 	// Per-model ledger rates from the catalog; the env rates stay as the
 	// fallback for models without a catalog entry.
 	byModel := make(map[string]cost.Rates, len(chat.Catalog())+1)
@@ -404,6 +413,8 @@ func main() {
 		ModelKeys:        modelKeys,
 		RagSearch:        ragSearch,
 		WebSearch:        webSearch,
+		STT:              sttProvider,
+		TTS:              ttsProvider,
 		Compactor:        compactor,
 		RAG:              ragRunner,
 		Docs:             docStore,

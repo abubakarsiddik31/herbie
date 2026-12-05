@@ -39,7 +39,7 @@ Under the hood, Herbie pairs a high-concurrency Go backend powered by [golem](ht
 | **🔌 Curated MCP Apps** | 1-click integrations via standard Model Context Protocol (MCP) | GitHub, Slack, Google Calendar, Web Reader, Code Sandbox, and custom external MCP servers |
 | **📚 Production RAG** | Hybrid vector + keyword retrieval with listwise LLM re-ranking | Ingest PDF, DOCX, MD, and TXT via Weaviate & MinIO with verified inline bracket citations `[n]` |
 | **📊 Micro-USD Metering** | Granular sub-cent cost tracking across models and runs | Per-run token counters, 5-decimal USD ledger ($0.00001), and 30-day burn charts |
-| **🎙️ Multimodal & Voice** | Vision attachment input and client-side speech-to-text | Up to 4 image attachments per prompt; native browser Web Speech API dictation |
+| **🎙️ Multimodal & Voice** | Vision attachment input and speech-to-text (browser, with a server fallback), read-aloud TTS and hands-free voice mode | Up to 4 image attachments per prompt; native browser Web Speech API dictation |
 | **🔒 Privacy & Security** | Self-hosted control running entirely on your infrastructure | In-memory access tokens, HttpOnly rotating refresh cookies, and AES-256-GCM vault encryption |
 | **🤝 Always-On Bots** | Teammates that keep working when you close the tab | Per-bot model & instructions, background tasks with approvals, cron routines, and a private workspace |
 

@@ -19,6 +19,7 @@ import {
   GitCompare,
   GitFork,
   Globe,
+  Headphones,
   HelpCircle,
   Loader2,
   Mic,
@@ -33,6 +34,7 @@ import {
   ShieldCheck,
   Sidebar,
   SlidersHorizontal,
+  Volume2,
   Square,
   Trash2,
   X,
@@ -96,7 +98,12 @@ import { CompareDialog } from "@/features/chat/CompareDialog";
 import { ShortcutsDialog } from "@/features/chat/ShortcutsDialog";
 import { useChat } from "@/features/chat/useChat";
 import { useModels } from "@/features/chat/useModels";
-import { useVoiceInput } from "@/features/chat/useVoiceInput";
+import { getRecognitionCtor, useVoiceInput } from "@/features/chat/useVoiceInput";
+import { createNativeListener, createServerListener } from "@/features/voice/listener";
+import { recordingSupported } from "@/features/voice/recorder";
+import { useHandsFree } from "@/features/voice/useHandsFree";
+import { useReadAloud } from "@/features/voice/useReadAloud";
+import { transcribeAudio, useVoiceConfig } from "@/features/voice/voiceApi";
 import {
   useActivateBranch,
   useArchiveConversation,
@@ -164,6 +171,21 @@ function CopyMessageButton({ text }: { text: string }) {
       className="rounded-md p-1 text-muted-foreground/60 transition-colors hover:text-foreground"
     >
       {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+    </button>
+  );
+}
+
+function ReadAloudButton({ playing, onToggle }: { playing: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={playing ? "Stop reading" : "Read aloud"}
+      title={playing ? "Stop reading" : "Read aloud"}
+      aria-pressed={playing}
+      onClick={onToggle}
+      className="rounded-md p-1 text-muted-foreground/60 transition-colors hover:text-foreground"
+    >
+      {playing ? <Square className="size-3.5 text-rose-500" /> : <Volume2 className="size-3.5" />}
     </button>
   );
 }
@@ -685,7 +707,12 @@ export function ChatPage() {
   const voiceBaseRef = useRef("");
   const voiceTranscriptRef = useRef("");
 
+  const voiceCfg = useVoiceConfig();
+  const readAloud = useReadAloud();
+
   const voice = useVoiceInput({
+    serverStt: voiceCfg.stt ? (blob, lang) => transcribeAudio(blob, lang) : undefined,
+    onError: (msg) => toast.error(msg),
     onInterim: (t) => {
       const composed = [voiceBaseRef.current, `${voiceTranscriptRef.current} ${t}`.trim()].filter(Boolean).join(" ");
       setInput(composed);
@@ -705,6 +732,31 @@ export function ChatPage() {
     voiceTranscriptRef.current = "";
     voice.toggle();
   }
+
+  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
+  const handsFree = useHandsFree({
+    createListener: (h) => {
+      const lang = navigator.language || "en-US";
+      const Ctor = getRecognitionCtor();
+      if (Ctor) return createNativeListener(Ctor, lang, h);
+      if (voiceCfg.stt && recordingSupported()) {
+        return createServerListener({ transcribe: (blob) => transcribeAudio(blob, lang) }, h);
+      }
+      return null;
+    },
+    send: (text) => void submit(text),
+    status,
+    lastAssistantText: lastAssistant?.content ?? "",
+    lastAssistantId: lastAssistant?.id ?? null,
+    speak: readAloud.speak,
+    stopSpeaking: readAloud.stop,
+    minInterruptWords: 2,
+  });
+  useEffect(() => {
+    if (handsFree.error) toast.error(handsFree.error);
+  }, [handsFree.error]);
+  const handsFreeSupported =
+    readAloud.supported && (getRecognitionCtor() !== null || (voiceCfg.stt && recordingSupported()));
 
   const replyingTo =
     replyTarget && replyTarget.conversationId === selectedId ? replyTarget : null;
@@ -1332,6 +1384,12 @@ export function ChatPage() {
                                 />
                               )}
                               <CopyMessageButton text={m.content} />
+                              {readAloud.supported && m.role === "assistant" && m.content.trim() && (
+                                <ReadAloudButton
+                                  playing={readAloud.playingId === m.id}
+                                  onToggle={() => (readAloud.playingId === m.id ? readAloud.stop() : void readAloud.speak(m.id, m.content))}
+                                />
+                              )}
                               <button
                                 type="button"
                                 aria-label="Reply to message"
@@ -1689,6 +1747,28 @@ export function ChatPage() {
               </div>
 
               <div className="flex items-center gap-1.5">
+                {handsFreeSupported && (
+                  <Button
+                    size="icon-xs"
+                    variant={handsFree.active ? "default" : "ghost"}
+                    className={cn(
+                      "rounded-lg text-muted-foreground hover:text-foreground",
+                      handsFree.active && "bg-emerald-600 text-white hover:bg-emerald-600/90",
+                      handsFree.phase === "listening" && "animate-pulse"
+                    )}
+                    onClick={() => (handsFree.active ? handsFree.disable() : void handsFree.enable())}
+                    disabled={voice.listening}
+                    aria-pressed={handsFree.active}
+                    aria-label={handsFree.active ? "Stop voice mode" : "Start voice mode"}
+                    title={
+                      handsFree.active
+                        ? `Voice mode: ${handsFree.phase} (click to stop)`
+                        : "Voice mode (hands-free conversation)"
+                    }
+                  >
+                    <Headphones className="size-3.5" />
+                  </Button>
+                )}
                 {voice.supported && (
                   <Button
                     size="icon-xs"
@@ -1698,7 +1778,7 @@ export function ChatPage() {
                       voice.listening && "bg-rose-500 text-white animate-pulse"
                     )}
                     onClick={toggleVoice}
-                    disabled={running || pending.length > 0}
+                    disabled={running || pending.length > 0 || handsFree.active || voice.transcribing}
                     aria-label={voice.listening ? "Stop dictation" : "Start dictation"}
                     title={voice.listening ? "Stop dictation" : "Dictate"}
                   >

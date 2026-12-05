@@ -59,6 +59,7 @@ import { extractCitationsFromContent } from "@/features/chat/citations";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import { useChat } from "@/features/chat/useChat";
 import { useVoiceInput } from "@/features/chat/useVoiceInput";
+import { transcribeAudio, useVoiceConfig } from "@/features/voice/voiceApi";
 import { useDeleteMessage } from "@/features/chat/useConversations";
 import { AppConnectCard } from "@/features/chat/AppConnectCard";
 import { extractAppConnectProviders } from "@/features/chat/useChatApps";
@@ -385,7 +386,10 @@ export function ProjectWorkspacePage() {
     }
   }
 
+  const voiceCfg = useVoiceConfig();
   const voice = useVoiceInput({
+    serverStt: voiceCfg.stt ? (blob, lang) => transcribeAudio(blob, lang) : undefined,
+    onError: (msg) => toast.error(msg),
     onInterim: (t) => setInput((p) => (p ? `${p} ${t}` : t)),
     onFinal: (t) => setInput((p) => (p ? `${p} ${t}` : t)),
   });
