@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -153,27 +154,99 @@ func (f *fakeBots) Count(_ context.Context, userID string) (int, error) {
 	return n, nil
 }
 
-type fakeBotMemories struct{ rows []storage.BotMemory }
+// fakeBotMemories is an in-memory BotMemoryStore applying the real
+// storage.PlanBotMemorySave rules; rows are kept oldest-first and a counter
+// clock keeps write ordering deterministic.
+type fakeBotMemories struct {
+	rows  []storage.BotMemory
+	clock int
+	ids   int
+}
 
 func newFakeBotMemories() *fakeBotMemories { return &fakeBotMemories{} }
 
 var _ BotMemoryStore = (*fakeBotMemories)(nil)
 
+// nextID mints a unique uuid-shaped id (the first 8 chars are the note's
+// short handle, as with real uuids).
+func (f *fakeBotMemories) nextID() string {
+	f.ids++
+	return fmt.Sprintf("%08x-0000-4000-8000-000000000000", f.ids*7919)
+}
+
+func (f *fakeBotMemories) tick() time.Time {
+	f.clock++
+	return time.Unix(1_700_000_000+int64(f.clock), 0)
+}
+
+// Add seeds a note directly (test setup), bypassing the cap.
 func (f *fakeBotMemories) Add(_ context.Context, m storage.BotMemory) (storage.BotMemory, error) {
-	m.ID = fmt.Sprintf("bm-%d", len(f.rows)+1)
-	m.CreatedAt = time.Now()
-	m.UpdatedAt = time.Now()
+	m.ID = f.nextID()
+	m.CreatedAt = f.tick()
+	m.UpdatedAt = m.CreatedAt
 	f.rows = append(f.rows, m)
 	return m, nil
 }
 
-func (f *fakeBotMemories) ListRecent(_ context.Context, userID, botID string, limit int) ([]storage.BotMemory, error) {
-	var out []storage.BotMemory
-	for i := len(f.rows) - 1; i >= 0 && len(out) < limit; i-- {
-		if f.rows[i].UserID == userID && f.rows[i].BotID == botID {
-			out = append(out, f.rows[i])
+func (f *fakeBotMemories) Save(_ context.Context, m storage.BotMemory, opts storage.BotMemorySaveOpts) (storage.BotMemorySaveResult, error) {
+	var existing []storage.BotMemory
+	for _, r := range f.rows {
+		if r.UserID == m.UserID && r.BotID == m.BotID {
+			existing = append(existing, r)
 		}
 	}
+	plan, err := storage.PlanBotMemorySave(existing, m.Content, opts)
+	if err != nil {
+		return storage.BotMemorySaveResult{}, err
+	}
+	drop := map[string]bool{}
+	for _, id := range plan.DeleteIDs {
+		drop[id] = true
+	}
+	kept := f.rows[:0]
+	for _, r := range f.rows {
+		if !drop[r.ID] {
+			kept = append(kept, r)
+		}
+	}
+	f.rows = kept
+	res := storage.BotMemorySaveResult{Replaced: !plan.IsInsert(), Evicted: plan.Evicted}
+	if plan.IsInsert() {
+		m.ID = f.nextID()
+		m.Content = plan.Content
+		m.CreatedAt = f.tick()
+		m.UpdatedAt = m.CreatedAt
+		f.rows = append(f.rows, m)
+		res.Memory = m
+		return res, nil
+	}
+	for i := range f.rows {
+		if f.rows[i].ID == plan.TargetID {
+			f.rows[i].Content = plan.Content
+			f.rows[i].UpdatedAt = f.tick()
+			res.Memory = f.rows[i]
+		}
+	}
+	return res, nil
+}
+
+func (f *fakeBotMemories) ListRecent(ctx context.Context, userID, botID string, limit int) ([]storage.BotMemory, error) {
+	all, _ := f.List(ctx, userID, botID)
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all, nil
+}
+
+// List returns the bot's notes most recently written first.
+func (f *fakeBotMemories) List(_ context.Context, userID, botID string) ([]storage.BotMemory, error) {
+	var out []storage.BotMemory
+	for _, r := range f.rows {
+		if r.UserID == userID && r.BotID == botID {
+			out = append(out, r)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
 }
 

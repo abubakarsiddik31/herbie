@@ -368,11 +368,14 @@ export interface BotFileMeta {
   updatedAt: string;
 }
 
-/** A compounding memory the bot learned via the remember tool. */
+/** One private note a bot keeps (written via its remember tool or by hand). */
 export interface BotMemory {
   id: string;
   content: string;
   createdAt: string;
+  updatedAt: string;
+  /** UTF-8 size of the note; the bot's notes share a byte cap. */
+  bytes: number;
 }
 
 export interface ToolOAuthProvider {

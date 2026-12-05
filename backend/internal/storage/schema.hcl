@@ -1940,6 +1940,10 @@ table "bot_memories" {
     null    = false
     default = sql("now()")
   }
+  column "content_key" {
+    type = text
+    null = false
+  }
   primary_key {
     columns = [column.id]
   }
@@ -1959,6 +1963,24 @@ table "bot_memories" {
     }
     on {
       column = column.created_at
+      desc   = true
+    }
+  }
+  index "idx_bot_memories_dedupe" {
+    unique = true
+    on {
+      column = column.bot_id
+    }
+    on {
+      column = column.content_key
+    }
+  }
+  index "idx_bot_memories_updated" {
+    on {
+      column = column.bot_id
+    }
+    on {
+      column = column.updated_at
       desc   = true
     }
   }
