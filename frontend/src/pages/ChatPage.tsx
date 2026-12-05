@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -94,6 +94,7 @@ import { CommandPalette } from "@/features/chat/CommandPalette";
 import { PromptLibraryDialog } from "@/features/chat/PromptLibraryDialog";
 import { extractCitationsFromContent } from "@/features/chat/citations";
 import { ConversationSettingsDialog } from "@/features/chat/ConversationSettingsDialog";
+import { parseResearchCommand, useConversationResearch, useStartResearch } from "@/features/research/useResearch";
 import { conversationFilename, downloadMarkdown, printConversation, toJSON, toMarkdown } from "@/features/chat/exportMarkdown";
 import { ShareDialog } from "@/features/chat/ShareDialog";
 import { SummaryDialog } from "@/features/chat/SummaryDialog";
@@ -426,6 +427,8 @@ export function ChatPage() {
   const { data: tools } = useTools();
   const { data: models } = useModels();
   const createConversation = useCreateConversation();
+  const startResearch = useStartResearch();
+  const { running: runningResearch } = useConversationResearch(selectedId);
   const deleteMessage = useDeleteMessage(selectedId);
   const activateBranch = useActivateBranch(selectedId);
   const forkConversation = useForkConversation(selectedId);
@@ -598,6 +601,31 @@ export function ChatPage() {
     const totalFiles = attachments.length + attachedFiles.length;
     if ((!text && totalFiles === 0) || running || pending.length > 0 || extractingFiles) return;
     setSendError(null);
+    const researchQuestion = totalFiles === 0 ? parseResearchCommand(text) : null;
+    if (researchQuestion !== null) {
+      if (!researchQuestion) {
+        setSendError("Add a question after the command: /research <question>");
+        return;
+      }
+      if (!overrideText) setInput("");
+      try {
+        let conversationId = selectedId;
+        if (conversationId === null) {
+          const conv = await createConversation.mutateAsync(draftSettings);
+          conversationId = conv.id;
+          navigate(`/chat/${conversationId}`, { replace: true });
+        }
+        const res = await startResearch.mutateAsync({ question: researchQuestion, conversationId });
+        void queryClient.invalidateQueries({ queryKey: ["conversation", conversationId] });
+        toast.success("Deep research started", {
+          action: { label: "View progress", onClick: () => navigate(`/research/${res.run.id}`) },
+        });
+      } catch (err) {
+        if (!overrideText) setInput(text);
+        if (!(err instanceof ApiError)) setSendError("Failed to start deep research");
+      }
+      return;
+    }
     const images = attachments.map(({ mediaType, data }) => ({ mediaType, data }));
     const outgoingText = formatPromptWithFiles(text, attachedFiles);
     const reply = replyTarget && replyTarget.conversationId === selectedId ? replyTarget : null;
@@ -1559,6 +1587,15 @@ export function ChatPage() {
                 Retry
               </Button>
             </div>
+          )}
+          {runningResearch.length > 0 && (
+            <p role="status" className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="size-3 animate-spin" aria-hidden />
+              Deep research in progress — the report will appear here.
+              <Link to={`/research/${runningResearch[0].id}`} className="font-medium text-foreground underline-offset-4 hover:underline">
+                View progress
+              </Link>
+            </p>
           )}
           {sendError && <p className="mb-2 text-destructive text-xs">{sendError}</p>}
           {attachments.length > 0 && (
