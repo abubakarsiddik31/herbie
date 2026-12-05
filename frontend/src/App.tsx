@@ -15,6 +15,7 @@ import { OAuthCallbackPage } from "@/pages/OAuthCallbackPage";
 import { PreferencesPage } from "@/pages/PreferencesPage";
 import { SharedPage } from "@/pages/SharedPage";
 import { ChatPage } from "@/pages/ChatPage";
+import { ResearchPage } from "@/pages/ResearchPage";
 import { ToolsPage } from "@/pages/ToolsPage";
 import { GalleryPage } from "@/pages/GalleryPage";
 import { UsagePage } from "@/pages/UsagePage";
@@ -89,6 +90,7 @@ export default function App() {
               <Route path="/bots" element={<BotsPage />} />
               <Route path="/bots/:botId" element={<BotPage />} />
               <Route path="/gallery" element={<GalleryPage />} />
+              <Route path="/research/:runId?" element={<ResearchPage />} />
               <Route path="/tools" element={<ToolsPage />} />
               <Route path="/usage" element={<UsagePage />} />
               <Route path="/admin/budgets" element={<AdminBudgetsPage />} />

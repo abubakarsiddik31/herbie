@@ -594,6 +594,13 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 		}
 	}
 	deps.SaveMemory = s.saveMemoryFor(userID, botID)
+	if ok, _ := s.researchAvailable(); ok {
+		bid := ""
+		if bot != nil {
+			bid = bot.ID
+		}
+		deps.StartResearch, deps.ResearchStatus = s.researchToolFuncs(userID, convID, bid)
+	}
 	return deps
 }
 
@@ -886,6 +893,9 @@ func (s *Server) userTools(ctx context.Context, userID string, ragEnabled bool, 
 	}
 	if s.deps.WebSearch != nil {
 		tools = append(tools, chat.WebSearchTool(s.deps.WebSearch, s.deps.Cfg.WebSearchRequireApproval))
+	}
+	if ok, _ := s.researchAvailable(); ok {
+		tools = append(tools, chat.DeepResearchTool(s.deps.Cfg.WebSearchRequireApproval), chat.ResearchStatusTool())
 	}
 	if s.deps.Memories != nil {
 		tools = append(tools, chat.RememberTool())

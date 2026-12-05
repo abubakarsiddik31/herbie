@@ -34,6 +34,10 @@ type Deps struct {
 	// zero for human chats; the workspace tools then refuse to run.
 	BotID string
 	BotFS BotFileStore
+	// StartResearch and ResearchStatus back the deep_research tools; nil
+	// (research disabled) makes them answer "unavailable".
+	StartResearch  StartResearchFunc
+	ResearchStatus ResearchStatusFunc
 }
 
 // PendingApproval is one deferred tool call waiting on the user's decision.
