@@ -886,17 +886,35 @@ func loadVoice() (voice.Config, error) {
 	if sttRate < 0 || ttsRate < 0 || maxChars <= 0 {
 		return voice.Config{}, errors.New("invalid VOICE_* settings: rates must be >= 0 and VOICE_MAX_TTS_CHARS > 0")
 	}
+	mediaMax := envInt64("TRANSCRIBE_MAX_BYTES", 100<<20)
+	maxMinutes, err := envInt("TRANSCRIBE_MAX_MINUTES", 240)
+	if err != nil {
+		return voice.Config{}, err
+	}
+	chunkSeconds, err := envInt("TRANSCRIBE_CHUNK_SECONDS", 600)
+	if err != nil {
+		return voice.Config{}, err
+	}
+	if mediaMax <= 0 || maxMinutes <= 0 || chunkSeconds < 30 {
+		return voice.Config{}, errors.New("invalid TRANSCRIBE_* settings: max bytes and minutes must be > 0 and chunk seconds >= 30")
+	}
 	return voice.Config{
-		APIKey:          env("VOICE_API_KEY", os.Getenv("OPENAI_API_KEY")),
-		BaseURL:         env("VOICE_BASE_URL", os.Getenv("OPENAI_BASE_URL")),
-		Disabled:        !envBool("VOICE_ENABLED", true),
-		STTModel:        env("VOICE_STT_MODEL", "whisper-1"),
-		TTSModel:        env("VOICE_TTS_MODEL", "tts-1"),
-		TTSVoice:        env("VOICE_TTS_VOICE", "alloy"),
-		STTPerMinuteUSD: sttRate,
-		TTSPerMCharsUSD: ttsRate,
-		MaxAudioBytes:   envInt64("VOICE_MAX_AUDIO_BYTES", 10<<20),
-		MaxTTSChars:     maxChars,
+		TTSVoices:          splitList(os.Getenv("VOICE_TTS_VOICES")),
+		TranscribeDisabled: !envBool("TRANSCRIBE_ENABLED", true),
+		MediaMaxBytes:      mediaMax,
+		MaxMediaMinutes:    maxMinutes,
+		ChunkSeconds:       chunkSeconds,
+		FFmpegPath:         os.Getenv("TRANSCRIBE_FFMPEG"),
+		APIKey:             env("VOICE_API_KEY", os.Getenv("OPENAI_API_KEY")),
+		BaseURL:            env("VOICE_BASE_URL", os.Getenv("OPENAI_BASE_URL")),
+		Disabled:           !envBool("VOICE_ENABLED", true),
+		STTModel:           env("VOICE_STT_MODEL", "whisper-1"),
+		TTSModel:           env("VOICE_TTS_MODEL", "tts-1"),
+		TTSVoice:           env("VOICE_TTS_VOICE", "alloy"),
+		STTPerMinuteUSD:    sttRate,
+		TTSPerMCharsUSD:    ttsRate,
+		MaxAudioBytes:      envInt64("VOICE_MAX_AUDIO_BYTES", 10<<20),
+		MaxTTSChars:        maxChars,
 	}, nil
 }
 

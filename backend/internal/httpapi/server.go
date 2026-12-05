@@ -113,6 +113,9 @@ type ServerDeps struct {
 	Images ImageStore
 	// ImageHTTP overrides the image providers' HTTP client (tests).
 	ImageHTTP *http.Client
+	// Audio keeps recorded voice messages. Nil = voice messages are off; it
+	// needs Objects for the bytes and STT for the transcript.
+	Audio AudioStore
 	// Account handles data export and account deletion. Nil = feature off.
 	Account AccountStore
 	// Ready serves /readyz. Nil reports ready with no checks.
@@ -313,6 +316,9 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("GET /api/voice/config", s.handleVoiceConfig)
 	authed.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
 	authed.HandleFunc("POST /api/voice/speech", s.handleVoiceSpeech)
+	authed.HandleFunc("POST /api/audio", s.handleUploadAudio)
+	authed.HandleFunc("GET /api/audio/{id}/content", s.handleAudioContent)
+	authed.HandleFunc("DELETE /api/audio/{id}", s.handleDeleteAudio)
 	authed.HandleFunc("GET /api/images/config", s.handleImageConfig)
 	authed.HandleFunc("GET /api/images", s.handleListImages)
 	authed.HandleFunc("POST /api/images/generate", s.handleGenerateImage)

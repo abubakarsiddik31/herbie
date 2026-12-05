@@ -211,6 +211,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFrom(r.Context())
 	id := r.PathValue("id")
 	s.purgeImageObjects(r.Context(), userID, "", id)
+	s.purgeAudioObjects(r.Context(), userID, "", id)
 	err := s.deps.Projects.Delete(r.Context(), id, userID)
 	if errors.Is(err, storage.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "project not found")
@@ -247,7 +248,7 @@ func (s *Server) handleUploadProjectFile(w http.ResponseWriter, r *http.Request)
 	if maxBytes <= 0 {
 		maxBytes = 20 << 20
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, s.uploadBodyCap(maxBytes)+(1<<20)) // headroom for multipart framing
 	if err := r.ParseMultipartForm(maxBytes); err != nil {
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "file exceeds upload size limit")
 		return
@@ -262,12 +263,25 @@ func (s *Server) handleUploadProjectFile(w http.ResponseWriter, r *http.Request)
 	ext := strings.ToLower(filepath.Ext(header.Filename))
 	mime, ok := allowedUploadTypes[ext]
 	if !ok {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "allowed types: pdf, docx, xlsx, pptx, txt, md, csv, tsv, json, code files")
-		return
+		mm, isMedia, refusal := s.mediaUploadType(ext)
+		switch {
+		case refusal != "":
+			writeError(w, http.StatusUnprocessableEntity, "transcription_disabled", refusal)
+			return
+		case isMedia:
+			mime, maxBytes = mm, s.mediaMaxBytes()
+		default:
+			writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "allowed types: pdf, docx, xlsx, pptx, txt, md, csv, tsv, json, code files, audio and video")
+			return
+		}
 	}
-	content, err := io.ReadAll(file)
+	content, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not read file")
+		return
+	}
+	if int64(len(content)) > maxBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "file exceeds upload size limit")
 		return
 	}
 

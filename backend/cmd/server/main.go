@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 	// Embedded tz database: routine schedules are evaluated in IANA zones
@@ -149,6 +150,31 @@ func main() {
 		agent = agent.WithTracer(t)
 	}
 
+	var sttProvider voice.Transcriber
+	var ttsProvider voice.Synthesizer
+	var mediaSTT *voice.MediaTranscriber
+	// mediaGate is bound once the HTTP server exists: the budget check lives
+	// there, and the ingestion worker starts first.
+	var mediaGate atomic.Pointer[func(context.Context, string) error]
+	if cfg.Voice.Enabled() {
+		vp := voice.NewOpenAI(cfg.Voice, nil)
+		sttProvider, ttsProvider = vp.STT(), vp.TTS()
+		log.Info("voice enabled", "stt", cfg.Voice.STTModel, "tts", cfg.Voice.TTSModel)
+		if cfg.Voice.TranscribeEnabled() {
+			mediaSTT = voice.NewMediaTranscriber(sttProvider, voice.MediaConfig{
+				FFmpeg:       voice.LookFFmpeg(cfg.Voice.FFmpegPath),
+				ChunkSeconds: cfg.Voice.ChunkSeconds,
+				MaxSeconds:   cfg.Voice.MaxMediaMinutes * 60,
+			}, func(ctx context.Context, userID string) error {
+				if g := mediaGate.Load(); g != nil {
+					return (*g)(ctx, userID)
+				}
+				return nil
+			})
+			log.Info("media transcription enabled", "chunking", mediaSTT.ChunkingAvailable())
+		}
+	}
+
 	// The RAG stack boots only when explicitly enabled: embedder, vector
 	// store, and object store all need the rag compose profile running.
 	var ragSearch httpapi.RagSearchFunc
@@ -197,6 +223,9 @@ func main() {
 			os.Exit(1)
 		}
 		svc := rag.NewService(embedder, vs, objs)
+		if mediaSTT != nil {
+			svc.WithTranscriber(mediaSTT)
+		}
 		svc.WithTuning(cfg.RAG.RetrievalAlpha, cfg.RAG.RetrieveMult, cfg.RAG.MaxCandidates, cfg.RAG.ExpandBefore, cfg.RAG.ExpandAfter, cfg.RAG.ChunkTargetTokens, cfg.RAG.ChunkOverlapTokens)
 		if cfg.RAG.RerankEnabled {
 			if client, err := registry.Resolve(chat.RunSpec{Model: cfg.RAG.RerankModel}); err != nil {
@@ -230,6 +259,13 @@ func main() {
 						CostMicros: rates.RatesFor(cfg.RAG.OCRModel).ChatCostMicros(u.OCRIn, u.OCROut),
 					})
 				}
+				if u.STTSeconds > 0 {
+					_ = usageStore.Add(ctx, storage.UsageEvent{
+						UserID: doc.UserID, Kind: "stt", Model: u.STTModel, DocumentID: &id,
+						OutputTokens: 0, Requests: 1, Estimated: true,
+						CostMicros: cfg.Voice.STTCostMicros(u.STTSeconds),
+					})
+				}
 				if u.InputTokens == 0 {
 					return
 				}
@@ -243,7 +279,7 @@ func main() {
 			}, log)
 			ingestWake = worker.Wake
 			go worker.Run(ctx)
-			sweeper := &ingest.Sweeper{Docs: docStore, Vectors: vs, Objects: objs, Grace: time.Hour, Log: log}
+			sweeper := &ingest.Sweeper{Docs: docStore, Vectors: vs, Objects: objs, Audio: storage.NewAudioClips(pool), Grace: time.Hour, Log: log}
 			go sweeper.Run(ctx, 6*time.Hour)
 		}
 		log.Info("rag enabled", "model", cfg.RAG.EmbeddingModel, "weaviate", cfg.RAG.WeaviateURL, "minio", cfg.RAG.MinIOEndpoint)
@@ -287,14 +323,6 @@ func main() {
 		log.Info("web search enabled", "provider", cfg.WebSearch.Provider)
 	}
 
-	var sttProvider voice.Transcriber
-	var ttsProvider voice.Synthesizer
-	if cfg.Voice.Enabled() {
-		vp := voice.NewOpenAI(cfg.Voice, nil)
-		sttProvider, ttsProvider = vp.STT(), vp.TTS()
-		log.Info("voice enabled", "stt", cfg.Voice.STTModel, "tts", cfg.Voice.TTSModel)
-	}
-
 	// Images need object storage for the bytes. Probe (and create) the bucket
 	// when RAG has not already, so a missing MinIO turns the feature off
 	// instead of failing every generation.
@@ -312,6 +340,24 @@ func main() {
 		if ready {
 			imageStore = storage.NewImages(pool)
 			log.Info("image generation available", "openai", cfg.Image.OpenAIModel, "gemini", cfg.Image.GeminiModel)
+		}
+	}
+
+	// Voice messages keep their recordings in the object store and need an
+	// STT provider to be useful, so both gate the feature.
+	var audioStore httpapi.AudioStore
+	if sttProvider != nil && objects != nil {
+		ready := true
+		if minioStore, ok := objects.(*storage.MinIOStore); ok && !cfg.RAG.Enabled {
+			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if err := minioStore.EnsureBucket(probeCtx); err != nil {
+				log.Warn("voice messages off: object store unavailable", "err", err)
+				ready = false
+			}
+			cancel()
+		}
+		if ready {
+			audioStore = storage.NewAudioClips(pool)
 		}
 	}
 
@@ -447,12 +493,15 @@ func main() {
 		Vectors:          vectors,
 		Objects:          objects,
 		Images:           imageStore,
+		Audio:            audioStore,
 		Account:          storage.NewAccounts(pool),
 		Ready:            readyChecker,
 		Metrics:          metrics,
 		Tracing:          tracing,
 		SemanticEmbedder: semanticEmbedder,
 	})
+	gate := botSrv.MediaBudgetGate
+	mediaGate.Store(&gate)
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()

@@ -20,10 +20,23 @@ const (
 // serve, so the UI hides controls instead of failing.
 func (s *Server) handleVoiceConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"stt":         s.deps.STT != nil,
-		"tts":         s.deps.TTS != nil,
-		"maxTTSChars": s.voiceMaxChars(),
+		"stt":           s.deps.STT != nil,
+		"tts":           s.deps.TTS != nil,
+		"maxTTSChars":   s.voiceMaxChars(),
+		"voices":        s.ttsVoices(),
+		"defaultVoice":  s.deps.Cfg.Voice.ResolveVoice(""),
+		"audioMessages": s.audioWired(),
+		"transcribe":    s.mediaTranscribable(),
+		"maxMediaBytes": s.mediaMaxBytes(),
 	})
+}
+
+// ttsVoices lists the voices a user can pick; empty when TTS is off.
+func (s *Server) ttsVoices() []string {
+	if s.deps.TTS == nil {
+		return []string{}
+	}
+	return s.deps.Cfg.Voice.Voices()
 }
 
 func (s *Server) voiceMaxChars() int {
@@ -79,14 +92,7 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 	if !s.voiceGate(w, r, userID) {
 		return
 	}
-	lang := strings.TrimSpace(r.FormValue("lang"))
-	if i := strings.IndexAny(lang, "-_"); i > 0 { // "en-US" -> "en"
-		lang = lang[:i]
-	}
-	if len(lang) > 8 {
-		lang = ""
-	}
-	tr, err := s.deps.STT.Transcribe(r.Context(), file, filepath.Base(header.Filename), lang)
+	tr, err := s.deps.STT.Transcribe(r.Context(), file, filepath.Base(header.Filename), voiceLang(r.FormValue("lang")))
 	if err != nil {
 		s.deps.Log.Error("voice transcribe", "err", err, "user_id", userID)
 		status, code := http.StatusInternalServerError, "internal"
@@ -130,7 +136,7 @@ func (s *Server) handleVoiceSpeech(w http.ResponseWriter, r *http.Request) {
 	if !s.voiceGate(w, r, userID) {
 		return
 	}
-	sp, err := s.deps.TTS.Synthesize(r.Context(), text, voiceName(req.Voice))
+	sp, err := s.deps.TTS.Synthesize(r.Context(), text, s.deps.Cfg.Voice.ResolveVoice(voiceName(req.Voice)))
 	if err != nil {
 		s.deps.Log.Error("voice speech", "err", err, "user_id", userID)
 		status, code := http.StatusInternalServerError, "internal"

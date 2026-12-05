@@ -57,7 +57,7 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	if max <= 0 {
 		max = 50 << 20
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, max+(1<<20)) // headroom for multipart framing
+	r.Body = http.MaxBytesReader(w, r.Body, s.uploadBodyCap(max)+(1<<20)) // headroom for multipart framing
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "attachment exceeds the size cap")
 		return
@@ -72,13 +72,22 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	ext := strings.ToLower(filepath.Ext(header.Filename))
 	mime, ok := allowedUploadTypes[ext]
 	if !ok {
-		if mime, ok = attachmentImageTypes[ext]; !ok {
-			writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "allowed types: pdf, docx, xlsx, pptx, txt, md, csv, tsv, json, images, code files")
+		mm, isMedia, refusal := s.mediaUploadType(ext)
+		switch {
+		case refusal != "":
+			writeError(w, http.StatusUnprocessableEntity, "transcription_disabled", refusal)
 			return
-		}
-		if s.deps.Cfg.RAG.OCRModel == "" {
-			writeError(w, http.StatusUnprocessableEntity, "ocr_disabled", "indexing images requires OCR_MODEL to be set")
-			return
+		case isMedia:
+			mime, max = mm, s.mediaMaxBytes()
+		default:
+			if mime, ok = attachmentImageTypes[ext]; !ok {
+				writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "allowed types: pdf, docx, xlsx, pptx, txt, md, csv, tsv, json, images, audio, video, code files")
+				return
+			}
+			if s.deps.Cfg.RAG.OCRModel == "" {
+				writeError(w, http.StatusUnprocessableEntity, "ocr_disabled", "indexing images requires OCR_MODEL to be set")
+				return
+			}
 		}
 	}
 	content, err := io.ReadAll(io.LimitReader(file, max+1))
