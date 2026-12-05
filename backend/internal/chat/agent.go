@@ -29,6 +29,9 @@ type Deps struct {
 	SaveSkill     SaveSkillFunc
 	RecordSearch  func(ctx context.Context, query, kind, provider string, resultsCount int, durationMs int64)
 	AddWebSources func(results []websearch.Result)
+	// Worklist backs the open-work-list and follow-up tools for bot runs; nil
+	// elsewhere.
+	Worklist *WorklistOps
 	// Images backs the image tools for the run's conversation; nil when the
 	// feature is off.
 	Images *ImageOps

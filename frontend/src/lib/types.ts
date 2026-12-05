@@ -536,3 +536,31 @@ export interface ResearchConfig {
   available: boolean; reason: string; provider: string;
   maxSources: number; maxSubQueries: number; maxTokensPerRun: number; maxUsdPerRun: number; maxActivePerUser: number;
 }
+
+/** One entry on a bot's open work list (the bot and the user both edit it). */
+export interface BotWorkItem {
+  id: string;
+  botId: string;
+  text: string;
+  status: "open" | "done";
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export type BotFollowupStatus = "pending" | "fired" | "skipped" | "cancelled";
+
+/** A one-shot check the bot scheduled on a work item. `skipped` means the item
+ *  was already done by then, so the bot stayed quiet. */
+export interface BotFollowup {
+  id: string;
+  botId: string;
+  conversationId: string;
+  itemId: string;
+  itemText: string;
+  note: string;
+  dueAt: string;
+  status: BotFollowupStatus;
+  createdAt: string;
+  firedAt: string | null;
+}

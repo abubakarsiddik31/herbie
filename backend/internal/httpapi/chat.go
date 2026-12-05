@@ -591,6 +591,7 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 		botID = &bot.ID
 		deps.BotID = bot.ID
 		deps.SaveSkill = s.saveSkillFor(userID)
+		deps.Worklist = s.worklistOpsFor(userID, bot.ID, convID)
 		if s.deps.BotFiles != nil {
 			deps.BotFS = botFSAdapter{fs: s.deps.BotFiles, userID: userID}
 		}
@@ -794,6 +795,9 @@ func (s *Server) runSpecFor(ctx context.Context, conv storage.Conversation) chat
 				}
 			}
 			spec.SystemPrompt = chat.BotSystemPrompt(bot.Name, bot.Instructions, facts)
+			if block := s.worklistBlockFor(ctx, conv.UserID, bot.ID); block != "" {
+				spec.SystemPrompt += "\n\n" + block
+			}
 			if bot.Model != "" {
 				spec.Model = bot.Model
 			}
@@ -904,6 +908,9 @@ func (s *Server) userTools(ctx context.Context, userID string, ragEnabled bool, 
 	}
 	if bot != nil && s.deps.Skills != nil {
 		tools = append(tools, chat.SaveSkillTool())
+	}
+	if bot != nil && s.deps.BotWork != nil {
+		tools = append(tools, chat.AddWorkItemTool(), chat.CompleteWorkItemTool(), chat.RemoveWorkItemTool(), chat.SetFollowupTool())
 	}
 	tools = append(tools, s.imageTools(ctx, userID)...)
 	if bot != nil && s.deps.BotFiles != nil {

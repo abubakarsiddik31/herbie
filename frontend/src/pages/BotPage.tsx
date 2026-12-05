@@ -47,14 +47,16 @@ import {
 import { BotFormDialog } from "@/features/bots/BotFormDialog";
 import { FileViewerDialog, formatBytes } from "@/features/bots/FileViewerDialog";
 import { RoutineFormDialog } from "@/features/bots/RoutineFormDialog";
+import { WorklistPanel } from "@/features/bots/WorklistPanel";
 import { TaskComposer } from "@/features/bots/TaskComposer";
 import { RunCard, RUN_STATUS_LABELS, RUN_STATUS_STYLES } from "@/features/bots/RunCard";
 
-type Tab = "runs" | "routines" | "workspace";
+type Tab = "runs" | "routines" | "worklist" | "workspace";
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "runs", label: "Runs" },
   { id: "routines", label: "Routines" },
+  { id: "worklist", label: "Work list" },
   { id: "workspace", label: "Workspace" },
 ];
 
@@ -532,6 +534,10 @@ export function BotPage() {
 
           {activeTab === "routines" && bot && (
             <RoutinesPanel botId={bot.id} botName={bot.name} />
+          )}
+
+          {activeTab === "worklist" && bot && (
+            <WorklistPanel botId={bot.id} botName={bot.name} />
           )}
 
           {activeTab === "workspace" && bot && <WorkspacePanel botId={bot.id} />}
