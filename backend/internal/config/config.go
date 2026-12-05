@@ -122,6 +122,18 @@ type Config struct {
 	WorkflowSchedulerTickInterval time.Duration
 	MaxWorkflowVersions           int
 
+	// Deep research: the in-process worker that drains research_runs.
+	// MaxTokens/MaxMicroUSD are the per-run hard stops (0 = no per-run cap;
+	// the user's budget still applies); MaxActivePerUser bounds queued +
+	// running runs per user.
+	ResearchEnabled          bool
+	ResearchConcurrency      int
+	ResearchMaxActivePerUser int
+	ResearchMaxSources       int
+	ResearchMaxSubQueries    int
+	ResearchMaxTokens        int64
+	ResearchMaxMicroUSD      int64
+
 	// BotFileMaxBytes caps the per-call content size of a bot's write_file
 	// tool (the persistent per-bot workspace).
 	BotFileMaxBytes int
@@ -377,6 +389,21 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	researchTokens, err := envNonNegInt64("RESEARCH_MAX_TOKENS_PER_RUN")
+	if err != nil {
+		return Config{}, err
+	}
+	if os.Getenv("RESEARCH_MAX_TOKENS_PER_RUN") == "" {
+		researchTokens = 400_000
+	}
+	researchUSD, err := envFloat("RESEARCH_MAX_USD_PER_RUN", 2)
+	if err != nil {
+		return Config{}, err
+	}
+	if researchUSD < 0 || math.IsNaN(researchUSD) || math.IsInf(researchUSD, 0) {
+		return Config{}, fmt.Errorf("invalid RESEARCH_MAX_USD_PER_RUN: %q (want a non-negative number)", os.Getenv("RESEARCH_MAX_USD_PER_RUN"))
+	}
+	researchMicros := int64(math.Round(researchUSD * 1e6))
 	dims, err := envInt("EMBEDDING_DIMS", 768)
 	if err != nil {
 		return Config{}, err
@@ -632,6 +659,14 @@ func Load() (Config, error) {
 		WorkflowSchedulerTickInterval: time.Duration(wfTickMs) * time.Millisecond,
 		MaxWorkflowVersions:           maxWfVersions,
 		BotFileMaxBytes:               botFileMaxBytes,
+
+		ResearchEnabled:          envBool("RESEARCH_ENABLED", true),
+		ResearchConcurrency:      envIntOr("RESEARCH_RUNNER_CONCURRENCY", 1),
+		ResearchMaxActivePerUser: envIntOr("RESEARCH_MAX_ACTIVE_PER_USER", 2),
+		ResearchMaxSources:       envIntOr("RESEARCH_MAX_SOURCES", 10),
+		ResearchMaxSubQueries:    envIntOr("RESEARCH_MAX_SUBQUERIES", 5),
+		ResearchMaxTokens:        researchTokens,
+		ResearchMaxMicroUSD:      researchMicros,
 
 		RAG: RAGConfig{
 			Enabled:                   envBool("RAG_ENABLED", false),
@@ -902,17 +937,35 @@ func loadVoice() (voice.Config, error) {
 	if sttRate < 0 || ttsRate < 0 || maxChars <= 0 {
 		return voice.Config{}, errors.New("invalid VOICE_* settings: rates must be >= 0 and VOICE_MAX_TTS_CHARS > 0")
 	}
+	mediaMax := envInt64("TRANSCRIBE_MAX_BYTES", 100<<20)
+	maxMinutes, err := envInt("TRANSCRIBE_MAX_MINUTES", 240)
+	if err != nil {
+		return voice.Config{}, err
+	}
+	chunkSeconds, err := envInt("TRANSCRIBE_CHUNK_SECONDS", 600)
+	if err != nil {
+		return voice.Config{}, err
+	}
+	if mediaMax <= 0 || maxMinutes <= 0 || chunkSeconds < 30 {
+		return voice.Config{}, errors.New("invalid TRANSCRIBE_* settings: max bytes and minutes must be > 0 and chunk seconds >= 30")
+	}
 	return voice.Config{
-		APIKey:          env("VOICE_API_KEY", os.Getenv("OPENAI_API_KEY")),
-		BaseURL:         env("VOICE_BASE_URL", os.Getenv("OPENAI_BASE_URL")),
-		Disabled:        !envBool("VOICE_ENABLED", true),
-		STTModel:        env("VOICE_STT_MODEL", "whisper-1"),
-		TTSModel:        env("VOICE_TTS_MODEL", "tts-1"),
-		TTSVoice:        env("VOICE_TTS_VOICE", "alloy"),
-		STTPerMinuteUSD: sttRate,
-		TTSPerMCharsUSD: ttsRate,
-		MaxAudioBytes:   envInt64("VOICE_MAX_AUDIO_BYTES", 10<<20),
-		MaxTTSChars:     maxChars,
+		TTSVoices:          splitList(os.Getenv("VOICE_TTS_VOICES")),
+		TranscribeDisabled: !envBool("TRANSCRIBE_ENABLED", true),
+		MediaMaxBytes:      mediaMax,
+		MaxMediaMinutes:    maxMinutes,
+		ChunkSeconds:       chunkSeconds,
+		FFmpegPath:         os.Getenv("TRANSCRIBE_FFMPEG"),
+		APIKey:             env("VOICE_API_KEY", os.Getenv("OPENAI_API_KEY")),
+		BaseURL:            env("VOICE_BASE_URL", os.Getenv("OPENAI_BASE_URL")),
+		Disabled:           !envBool("VOICE_ENABLED", true),
+		STTModel:           env("VOICE_STT_MODEL", "whisper-1"),
+		TTSModel:           env("VOICE_TTS_MODEL", "tts-1"),
+		TTSVoice:           env("VOICE_TTS_VOICE", "alloy"),
+		STTPerMinuteUSD:    sttRate,
+		TTSPerMCharsUSD:    ttsRate,
+		MaxAudioBytes:      envInt64("VOICE_MAX_AUDIO_BYTES", 10<<20),
+		MaxTTSChars:        maxChars,
 	}, nil
 }
 

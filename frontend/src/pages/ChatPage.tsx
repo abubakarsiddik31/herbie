@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -22,6 +22,7 @@ import {
   Headphones,
   HelpCircle,
   Loader2,
+  AudioLines,
   Mic,
   Paperclip,
   Pencil,
@@ -48,6 +49,8 @@ import {
   MAX_ATTACHED_FILES,
   MAX_ATTACHED_CHARS,
   isSupportedDocOrCodeFile,
+  isMediaFile,
+  MEDIA_ACCEPT,
   processAttachedFile,
   uploadAttachment,
   waitForAttachments,
@@ -94,6 +97,7 @@ import { CommandPalette } from "@/features/chat/CommandPalette";
 import { PromptLibraryDialog } from "@/features/chat/PromptLibraryDialog";
 import { extractCitationsFromContent } from "@/features/chat/citations";
 import { ConversationSettingsDialog } from "@/features/chat/ConversationSettingsDialog";
+import { parseResearchCommand, useConversationResearch, useStartResearch } from "@/features/research/useResearch";
 import { conversationFilename, downloadMarkdown, printConversation, toJSON, toMarkdown } from "@/features/chat/exportMarkdown";
 import { ShareDialog } from "@/features/chat/ShareDialog";
 import { SummaryDialog } from "@/features/chat/SummaryDialog";
@@ -106,7 +110,12 @@ import { createNativeListener, createServerListener } from "@/features/voice/lis
 import { recordingSupported } from "@/features/voice/recorder";
 import { useHandsFree } from "@/features/voice/useHandsFree";
 import { useReadAloud } from "@/features/voice/useReadAloud";
-import { transcribeAudio, useVoiceConfig } from "@/features/voice/voiceApi";
+import { transcribeAudio, uploadAudioMessage, useVoiceConfig } from "@/features/voice/voiceApi";
+import { AudioClipPlayer } from "@/features/voice/AudioClipPlayer";
+import { TranscriptionStatus } from "@/features/chat/TranscriptionStatus";
+import { useMediaTranscriptions } from "@/features/chat/useMediaTranscriptions";
+import { VoiceMessageBar } from "@/features/voice/VoiceMessageBar";
+import { MAX_AUDIO_PER_MESSAGE, useVoiceMessage, type RecordedClip } from "@/features/voice/useVoiceMessage";
 import {
   useActivateBranch,
   useArchiveConversation,
@@ -140,6 +149,7 @@ function toChatMessage(m: ChatMessage): ChatMessage {
     createdAt: m.createdAt,
     usage: m.usage,
     images: m.images,
+    audio: m.audio,
     generatedImages: m.generatedImages,
     sources: m.sources,
     branch: m.branch,
@@ -236,6 +246,8 @@ export function ChatPage() {
   const [attachments, setAttachments] = useState<PendingImage[]>([]);
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
   const [extractingFiles, setExtractingFiles] = useState(false);
+  const [audioClips, setAudioClips] = useState<RecordedClip[]>([]);
+  const [watchedMediaConv, setWatchedMediaConv] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [viewingFile, setViewingFile] = useState<{
     title: string;
@@ -431,6 +443,8 @@ export function ChatPage() {
   const { data: tools } = useTools();
   const { data: models } = useModels();
   const createConversation = useCreateConversation();
+  const startResearch = useStartResearch();
+  const { running: runningResearch } = useConversationResearch(selectedId);
   const deleteMessage = useDeleteMessage(selectedId);
   const activateBranch = useActivateBranch(selectedId);
   const forkConversation = useForkConversation(selectedId);
@@ -548,6 +562,9 @@ export function ChatPage() {
     for (const f of fileList) {
       if ((ALLOWED_IMAGE_TYPES as readonly string[]).includes(f.type)) {
         imgFiles.push(f);
+      } else if (isMediaFile(f)) {
+        if (!voiceCfg.transcribe) toast.error(`Audio and video transcription is not enabled: ${f.name}`);
+        else docFiles.push(f);
       } else if (isSupportedDocOrCodeFile(f)) {
         docFiles.push(f);
       } else {
@@ -600,9 +617,35 @@ export function ChatPage() {
     const text = (overrideText ?? input).trim();
     const pendingImages = attachments;
     const pendingFiles = attachedFiles;
-    const totalFiles = attachments.length + attachedFiles.length;
+    const pendingAudio = overrideText ? [] : audioClips;
+    const totalFiles = attachments.length + attachedFiles.length + pendingAudio.length;
     if ((!text && totalFiles === 0) || running || pending.length > 0 || extractingFiles) return;
     setSendError(null);
+    const researchQuestion = totalFiles === 0 ? parseResearchCommand(text) : null;
+    if (researchQuestion !== null) {
+      if (!researchQuestion) {
+        setSendError("Add a question after the command: /research <question>");
+        return;
+      }
+      if (!overrideText) setInput("");
+      try {
+        let conversationId = selectedId;
+        if (conversationId === null) {
+          const conv = await createConversation.mutateAsync(draftSettings);
+          conversationId = conv.id;
+          navigate(`/chat/${conversationId}`, { replace: true });
+        }
+        const res = await startResearch.mutateAsync({ question: researchQuestion, conversationId });
+        void queryClient.invalidateQueries({ queryKey: ["conversation", conversationId] });
+        toast.success("Deep research started", {
+          action: { label: "View progress", onClick: () => navigate(`/research/${res.run.id}`) },
+        });
+      } catch (err) {
+        if (!overrideText) setInput(text);
+        if (!(err instanceof ApiError)) setSendError("Failed to start deep research");
+      }
+      return;
+    }
     const images = attachments.map(({ mediaType, data }) => ({ mediaType, data }));
     const outgoingText = formatPromptWithFiles(text, attachedFiles);
     const reply = replyTarget && replyTarget.conversationId === selectedId ? replyTarget : null;
@@ -610,6 +653,7 @@ export function ChatPage() {
       setInput("");
       setAttachments([]);
       setAttachedFiles([]);
+      setAudioClips([]);
     }
     setReplyTarget(null);
 
@@ -621,7 +665,15 @@ export function ChatPage() {
         navigate(`/chat/${conversationId}`, { replace: true });
       }
       await persistAttachments(conversationId, pendingFiles, pendingImages);
-      await send(outgoingText, conversationId, images, reply?.id, reply?.content);
+      await send(
+        outgoingText,
+        conversationId,
+        images,
+        reply?.id,
+        reply?.content,
+        undefined,
+        pendingAudio.length > 0 ? pendingAudio.map((r) => r.clip) : undefined,
+      );
     } catch (err) {
       setSendError(err instanceof ApiError ? err.message : "Failed to send message");
     }
@@ -633,7 +685,7 @@ export function ChatPage() {
   // index in the background. Failures only warn: the message still sends.
   async function persistAttachments(conversationId: string, files: AttachedFile[], images: PendingImage[]) {
     const uploads: Array<{ file: File; wait: boolean; quiet: boolean }> = [];
-    for (const f of files) if (f.file) uploads.push({ file: f.file, wait: !!f.persistOnly, quiet: false });
+    for (const f of files) if (f.file) uploads.push({ file: f.file, wait: !!f.persistOnly && !f.media, quiet: false });
     for (const img of images) if (img.file) uploads.push({ file: img.file, wait: false, quiet: true });
     if (uploads.length === 0) return;
     const waitIds: string[] = [];
@@ -642,6 +694,7 @@ export function ChatPage() {
         try {
           const doc = await uploadAttachment(conversationId, u.file);
           if (u.wait) waitIds.push(doc.id);
+          if (isMediaFile(u.file)) setWatchedMediaConv(conversationId);
         } catch (err) {
           // 409: already attached. Images need OCR_MODEL on the server; skip quietly.
           if (err instanceof ApiError && (err.status === 409 || u.quiet)) return;
@@ -734,6 +787,13 @@ export function ChatPage() {
 
   const voiceCfg = useVoiceConfig();
   const readAloud = useReadAloud();
+  const voiceMessage = useVoiceMessage({
+    upload: (blob, durationMs) => uploadAudioMessage(blob, durationMs, navigator.language),
+    onClip: (r) => setAudioClips((prev) => [...prev, r].slice(0, MAX_AUDIO_PER_MESSAGE)),
+    onError: (msg) => toast.error(msg),
+  });
+  const transcriptions = useMediaTranscriptions(selectedId, watchedMediaConv !== null && watchedMediaConv === selectedId);
+  const audioMessagesAvailable = voiceCfg.audioMessages && recordingSupported();
 
   const voice = useVoiceInput({
     serverStt: voiceCfg.stt ? (blob, lang) => transcribeAudio(blob, lang) : undefined,
@@ -817,7 +877,8 @@ export function ChatPage() {
       el.setSelectionRange(el.value.length, el.value.length);
     }, 0);
   }
-  const artifactActions = useMemo(() => ({ onIterate: iterateArtifact }), []);
+
+  const artifactActions = { onIterate: iterateArtifact, reader: readAloud };
 
   function switchModel(modelID: string) {
     if (modelID === activeSettings.model) return;
@@ -1235,6 +1296,13 @@ export function ChatPage() {
                               ))}
                             </div>
                           )}
+                          {m.audio && m.audio.length > 0 && (
+                            <div className="flex flex-col items-end gap-1.5">
+                              {m.audio.map((c) => (
+                                <AudioClipPlayer key={c.id} clip={c} />
+                              ))}
+                            </div>
+                          )}
                           {m.quoteText && (
                             <div className="max-w-full rounded-xl border-l-2 border-primary/50 bg-muted/50 px-3 py-1.5 text-left text-xs text-muted-foreground">
                               <span className="block text-[10px] font-medium uppercase tracking-wide text-muted-foreground/70">
@@ -1565,6 +1633,15 @@ export function ChatPage() {
               </Button>
             </div>
           )}
+          {runningResearch.length > 0 && (
+            <p role="status" className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="size-3 animate-spin" aria-hidden />
+              Deep research in progress — the report will appear here.
+              <Link to={`/research/${runningResearch[0].id}`} className="font-medium text-foreground underline-offset-4 hover:underline">
+                View progress
+              </Link>
+            </p>
+          )}
           {sendError && <p className="mb-2 text-destructive text-xs">{sendError}</p>}
           {attachments.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-2">
@@ -1630,6 +1707,17 @@ export function ChatPage() {
               ))}
             </div>
           )}
+
+          <VoiceMessageBar
+            state={voiceMessage.state}
+            elapsedMs={voiceMessage.elapsedMs}
+            clips={audioClips}
+            onStop={() => void voiceMessage.stop()}
+            onCancel={voiceMessage.cancel}
+            onRemove={(id) => setAudioClips((prev) => prev.filter((r) => r.clip.id !== id))}
+          />
+
+          <TranscriptionStatus items={transcriptions.items} onRetry={transcriptions.retry} retrying={transcriptions.retrying} />
 
           {extractingFiles && (
             <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground bg-muted/40 px-3 py-1.5 rounded-xl">
@@ -1710,7 +1798,7 @@ export function ChatPage() {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.xlsx,.pptx,.txt,.md,.json,.csv,.tsv,.py,.js,.ts,.tsx,.jsx,.go,.rs,.sh,.sql,.yaml,.yml"
+                  accept={`image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.xlsx,.pptx,.txt,.md,.json,.csv,.tsv,.py,.js,.ts,.tsx,.jsx,.go,.rs,.sh,.sql,.yaml,.yml${voiceCfg.transcribe ? `,${MEDIA_ACCEPT}` : ""}`}
                   multiple
                   hidden
                   onChange={(e) => void pickFiles(e.target.files)}
@@ -1809,6 +1897,29 @@ export function ChatPage() {
                     <Headphones className="size-3.5" />
                   </Button>
                 )}
+                {audioMessagesAvailable && (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    className={cn(
+                      "rounded-lg text-muted-foreground hover:text-foreground",
+                      voiceMessage.state === "recording" && "bg-rose-500 text-white animate-pulse hover:bg-rose-500/90"
+                    )}
+                    onClick={() => (voiceMessage.state === "recording" ? void voiceMessage.stop() : void voiceMessage.start())}
+                    disabled={
+                      running ||
+                      pending.length > 0 ||
+                      handsFree.active ||
+                      voice.listening ||
+                      voiceMessage.state === "uploading" ||
+                      (voiceMessage.state === "idle" && audioClips.length >= MAX_AUDIO_PER_MESSAGE)
+                    }
+                    aria-label={voiceMessage.state === "recording" ? "Finish voice message" : "Record voice message"}
+                    title={voiceMessage.state === "recording" ? "Finish voice message" : "Record a voice message"}
+                  >
+                    <AudioLines className="size-3.5" />
+                  </Button>
+                )}
                 {voice.supported && (
                   <Button
                     size="icon-xs"
@@ -1862,7 +1973,7 @@ export function ChatPage() {
                     variant="brand"
                     className="rounded-lg size-7"
                     onClick={() => void submit()}
-                    disabled={(!input.trim() && attachments.length === 0) || createConversation.isPending}
+                    disabled={(!input.trim() && attachments.length === 0 && audioClips.length === 0) || createConversation.isPending}
                     aria-label="Send message"
                     title="Send message"
                   >
@@ -1966,6 +2077,7 @@ export function ChatPage() {
         />
       ) : null}
       <ParsedFileViewerDialog
+        listenable
         open={Boolean(viewingFile) && !viewingFile?.page}
         onOpenChange={(open) => {
           if (!open) setViewingFile(null);

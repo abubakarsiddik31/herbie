@@ -31,6 +31,7 @@ import {
   Workflow as WorkflowIcon,
   Wrench,
   X,
+  Telescope,
 } from "lucide-react";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useDebouncedValue } from "@/lib/useDebouncedValue";
@@ -630,6 +631,22 @@ export function AppSidebar() {
                 {botsData.count}
               </Badge>
             )}
+          </Link>
+
+          <Link
+            to="/research"
+            onClick={() => setMobileOpen(false)}
+            className={cn(
+              "flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+              isNavActive("/research")
+                ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold"
+                : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+            )}
+          >
+            <span className="flex items-center gap-2.5">
+              <Telescope className="size-3.5 shrink-0" />
+              <span>Research</span>
+            </span>
           </Link>
 
           {/* Apps & MCP in the same area as Projects and Workflows */}

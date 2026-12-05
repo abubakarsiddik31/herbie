@@ -74,6 +74,7 @@ const server = setupServer(
   http.get("*/api/tool-oauth/providers", () => HttpResponse.json({ providers: [] })),
   http.get("*/api/workflows", () => HttpResponse.json({ workflows: [] })),
   http.get("*/api/mcp/servers", () => HttpResponse.json({ servers: [] })),
+  http.get("*/api/research", () => HttpResponse.json({ runs: [] })),
 );
 
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
@@ -539,5 +540,93 @@ describe("ChatPage artifacts", () => {
     expect(value).toContain("I edited it");
     expect(value).toContain("```document\n# Plan\n\n- alpha\n\n- beta\n```");
     expect(value.endsWith("Changes: ")).toBe(true);
+  });
+});
+
+describe("ChatPage deep research", () => {
+  function researchRun(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "r1", question: "q", model: "gpt-4o", status: "running", stage: "search", conversationId: "c1", botId: "",
+      plan: { items: [] }, events: [], sources: [], claims: [], report: "", error: "",
+      inputTokens: 0, outputTokens: 0, requests: 0, costUsd: 0, createdAt, startedAt: createdAt, finishedAt: null,
+      ...overrides,
+    };
+  }
+
+  it("starts a research run for /research instead of sending a chat message", async () => {
+    const started: unknown[] = [];
+    let sent = 0;
+    server.use(
+      http.get("*/api/conversations/c1", () => HttpResponse.json(detail({}, []))),
+      http.post("*/api/conversations/c1/messages", () => {
+        sent++;
+        return new HttpResponse(null, { status: 500 });
+      }),
+      http.post("*/api/research", async ({ request }) => {
+        started.push(await request.json());
+        return HttpResponse.json({ run: researchRun() }, { status: 202 });
+      }),
+    );
+    const success = vi.spyOn(toast, "success");
+    renderChat();
+    const composer = await screen.findByPlaceholderText(/Message Herbie/);
+    await userEvent.type(composer, "/research how do heat pumps work?");
+    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+    await waitFor(() => expect(started).toEqual([{ question: "how do heat pumps work?", conversationId: "c1" }]));
+    expect(sent).toBe(0);
+    expect(success).toHaveBeenCalledWith("Deep research started", expect.objectContaining({ action: expect.anything() }));
+    expect(composer).toHaveValue("");
+  });
+
+  it("asks for a question when /research is sent bare", async () => {
+    server.use(http.get("*/api/conversations/c1", () => HttpResponse.json(detail({}, []))));
+    renderChat();
+    await userEvent.type(await screen.findByPlaceholderText(/Message Herbie/), "/research");
+    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByText(/\/research <question>/)).toBeInTheDocument();
+  });
+
+  it("restores the composer text when starting fails", async () => {
+    server.use(
+      http.get("*/api/conversations/c1", () => HttpResponse.json(detail({}, []))),
+      http.post("*/api/research", () =>
+        HttpResponse.json({ error: { code: "research_unavailable", message: "Deep research is unavailable." } }, { status: 503 }),
+      ),
+    );
+    renderChat();
+    const composer = await screen.findByPlaceholderText(/Message Herbie/);
+    await userEvent.type(composer, "/research anything");
+    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(composer).toHaveValue("/research anything"));
+  });
+
+  it("shows progress while a run is in flight and pulls the delivered report in when it settles", async () => {
+    let settled = false;
+    server.use(
+      http.get("*/api/research", () =>
+        HttpResponse.json({ runs: [researchRun(settled ? { status: "succeeded", finishedAt: createdAt } : {})] }),
+      ),
+      http.get("*/api/conversations/c1", () =>
+        HttpResponse.json(
+          settled
+            ? detail({ activeLeafId: "a1" }, [
+                message({ id: "u1", role: "user", content: "Deep research: q" }),
+                message({ id: "a1", role: "assistant", content: "The delivered report" }),
+              ])
+            : detail({ activeLeafId: "u1" }, [message({ id: "u1", role: "user", content: "Deep research: q" })]),
+        ),
+      ),
+    );
+    const queryClient = renderChat();
+    expect(await screen.findByText(/Deep research in progress/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View progress" })).toHaveAttribute("href", "/research/r1");
+
+    settled = true;
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["research-runs"] });
+    });
+    expect(await screen.findByText("The delivered report")).toBeInTheDocument();
+    expect(screen.queryByText(/Deep research in progress/)).not.toBeInTheDocument();
   });
 });

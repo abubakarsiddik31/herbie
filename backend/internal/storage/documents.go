@@ -49,6 +49,8 @@ type Document struct {
 	NextAttemptAt   time.Time
 	LockedAt        *time.Time
 	StatusChangedAt time.Time
+	// Progress is 0-100 while a media document is being transcribed.
+	Progress int
 }
 
 // DocQuota bounds one user's stored documents. Zero means unlimited.
@@ -105,7 +107,7 @@ type Documents struct{ pool *pgxpool.Pool }
 func NewDocuments(pool *pgxpool.Pool) *Documents { return &Documents{pool: pool} }
 
 const documentColumns = `id, user_id::text, object_key, filename, mime, size_bytes, status, COALESCE(error, ''), chunk_count, created_at, project_id::text,
-	COALESCE(content_hash, ''), attempts, next_attempt_at, locked_at, status_changed_at, conversation_id::text`
+	COALESCE(content_hash, ''), attempts, next_attempt_at, locked_at, status_changed_at, conversation_id::text, progress`
 
 const zeroUUID = `'00000000-0000-0000-0000-000000000000'::uuid`
 
@@ -113,7 +115,7 @@ func scanDocument(row pgx.Row) (Document, error) {
 	var d Document
 	err := row.Scan(&d.ID, &d.UserID, &d.ObjectKey, &d.Filename, &d.Mime, &d.SizeBytes,
 		&d.Status, &d.Error, &d.ChunkCount, &d.CreatedAt, &d.ProjectID,
-		&d.ContentHash, &d.Attempts, &d.NextAttemptAt, &d.LockedAt, &d.StatusChangedAt, &d.ConversationID)
+		&d.ContentHash, &d.Attempts, &d.NextAttemptAt, &d.LockedAt, &d.StatusChangedAt, &d.ConversationID, &d.Progress)
 	return d, err
 }
 
@@ -362,7 +364,7 @@ func (d *Documents) ReadyIDsByConversation(ctx context.Context, conversationID, 
 // (nil, nil).
 func (d *Documents) ClaimNext(ctx context.Context) (*Document, error) {
 	row := d.pool.QueryRow(ctx,
-		`UPDATE documents SET status = 'processing', locked_at = now(), attempts = attempts + 1, status_changed_at = now()
+		`UPDATE documents SET status = 'processing', locked_at = now(), attempts = attempts + 1, status_changed_at = now(), progress = 0
 		 WHERE id = (
 		   SELECT id FROM documents
 		   WHERE status = 'pending' AND next_attempt_at <= now()
@@ -384,13 +386,26 @@ func (d *Documents) ClaimNext(ctx context.Context) (*Document, error) {
 // reports false instead of overwriting a newer attempt or a deleted row.
 func (d *Documents) CompleteIngest(ctx context.Context, id string, attempt, chunks int) (bool, error) {
 	tag, err := d.pool.Exec(ctx,
-		`UPDATE documents SET status = 'ready', error = NULL, chunk_count = $3, locked_at = NULL, status_changed_at = now()
+		`UPDATE documents SET status = 'ready', error = NULL, chunk_count = $3, locked_at = NULL, status_changed_at = now(), progress = 100
 		 WHERE id = $1 AND status = 'processing' AND attempts = $2`,
 		id, attempt, chunks)
 	if err != nil {
 		return false, fmt.Errorf("complete ingest: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// SetProgress records transcription progress (0-100) for the claimed attempt,
+// behind the same fence as CompleteIngest.
+func (d *Documents) SetProgress(ctx context.Context, id string, attempt, pct int) error {
+	pct = min(max(pct, 0), 100)
+	_, err := d.pool.Exec(ctx,
+		`UPDATE documents SET progress = $3 WHERE id = $1 AND status = 'processing' AND attempts = $2`,
+		id, attempt, pct)
+	if err != nil {
+		return fmt.Errorf("set progress: %w", err)
+	}
+	return nil
 }
 
 // FailIngest records a failed attempt behind the same fence as CompleteIngest.
@@ -414,7 +429,7 @@ func (d *Documents) FailIngest(ctx context.Context, id string, attempt int, msg 
 // status is ErrNotRetryable; an unknown or foreign id is ErrNotFound.
 func (d *Documents) Retry(ctx context.Context, id, userID string) (Document, error) {
 	row := d.pool.QueryRow(ctx,
-		`UPDATE documents SET status = 'pending', attempts = 0, next_attempt_at = now(), error = NULL, locked_at = NULL, status_changed_at = now()
+		`UPDATE documents SET status = 'pending', attempts = 0, next_attempt_at = now(), error = NULL, locked_at = NULL, status_changed_at = now(), progress = 0
 		 WHERE id = $1 AND user_id = $2 AND status = 'failed'
 		 RETURNING `+documentColumns, id, userID)
 	doc, err := scanDocument(row)

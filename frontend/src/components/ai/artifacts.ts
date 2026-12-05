@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import type { ArtifactKind } from "@/lib/export";
+import type { ReadAloud } from "@/features/voice/useReadAloud";
 
 export interface ArtifactInfo {
   kind: ArtifactKind;
@@ -31,6 +32,8 @@ export interface IterateRequest {
 
 export interface ArtifactActions {
   onIterate?: (req: IterateRequest) => void;
+  /** Read-aloud engine of the surrounding page; document artifacts get a Listen button. */
+  reader?: ReadAloud;
 }
 
 export const ArtifactActionsContext = createContext<ArtifactActions>({});

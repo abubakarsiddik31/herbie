@@ -37,7 +37,7 @@ type attachEnv struct {
 	m        *testmodel.Scripted
 }
 
-func newAttachEnv(t *testing.T, tweak func(*config.Config)) *attachEnv {
+func newAttachEnv(t *testing.T, tweak func(*config.Config), depTweaks ...func(*ServerDeps)) *attachEnv {
 	t.Helper()
 	tm, err := auth.NewTokenMaker(testSecret)
 	if err != nil {
@@ -60,7 +60,7 @@ func newAttachEnv(t *testing.T, tweak func(*config.Config)) *attachEnv {
 		}
 		return out, rag.UsageReport{}, nil
 	}
-	e.h = NewServer(ServerDeps{
+	deps := ServerDeps{
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Auth:      authtest.NewService(testSecret),
 		Tokens:    tm,
@@ -78,7 +78,11 @@ func newAttachEnv(t *testing.T, tweak func(*config.Config)) *attachEnv {
 		Docs:      e.docs,
 		Vectors:   e.vecs,
 		Objects:   e.objs,
-	})
+	}
+	for _, dt := range depTweaks {
+		dt(&deps)
+	}
+	e.h = NewServer(deps)
 	e.token, _, err = tm.Issue("u-1", time.Now())
 	if err != nil {
 		t.Fatal(err)

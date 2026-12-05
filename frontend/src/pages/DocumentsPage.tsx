@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import { cn } from "@/lib/utils";
+import { statusLabel } from "@/lib/files";
 import type { DocumentRec } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -113,7 +114,7 @@ export function DocumentsPage() {
           <p className="text-sm font-medium">Drop files here or click to upload</p>
           <p className="text-muted-foreground text-xs">
             pdf, docx, xlsx, pptx, txt, md, csv, tsv, json — up to 20 MB. Documents are chunked, embedded, and searchable
-            from chat.
+            from chat. Audio and video (mp3, m4a, wav, mp4, mov…) are transcribed with timestamps, up to 100 MB.
           </p>
           <input
             ref={inputRef}
@@ -188,7 +189,7 @@ export function DocumentsPage() {
                 </div>
                 <Badge variant="outline" className={cn("gap-1", STATUS_STYLES[d.status])}>
                   {(d.status === "processing" || d.status === "pending") && <Loader2 className="size-3 animate-spin" />}
-                  {d.status}
+                  {statusLabel(d)}
                 </Badge>
                 {d.status === "failed" && (
                   <Button
@@ -254,6 +255,7 @@ export function DocumentsPage() {
 
       {/* Parsed File Viewer Dialog */}
       <ParsedFileViewerDialog
+        listenable
         open={Boolean(viewingDoc)}
         onOpenChange={(open) => {
           if (!open) setViewingDoc(null);

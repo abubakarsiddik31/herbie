@@ -2,8 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import {
   extractFilesAndPrompt,
   formatPromptWithFiles,
+  isMediaFile,
+  isMediaMime,
   isSupportedDocOrCodeFile,
+  MAX_MEDIA_FILE_BYTES,
   MAX_ATTACHED_FILES,
+  processAttachedFile,
+  statusLabel,
   MAX_ATTACHED_CHARS,
 } from "./files";
 
@@ -114,5 +119,46 @@ Can you give me a summary of this paper?`;
     expect(left).toEqual([]);
     expect(calls.length).toBe(2);
     spy.mockRestore();
+  });
+
+  it("recognizes audio and video, which are not inline documents", () => {
+    for (const n of ["standup.MP3", "call.m4a", "talk.mp4", "clip.webm", "voice.opus", "rec.wav"]) {
+      expect(isMediaFile(new File([], n))).toBe(true);
+      expect(isSupportedDocOrCodeFile(new File([], n))).toBe(false);
+    }
+    expect(isMediaFile(new File([], "notes.md"))).toBe(false);
+    expect(isMediaFile(new File([], "app.ts"))).toBe(false);
+    expect(isMediaMime("audio/mpeg")).toBe(true);
+    expect(isMediaMime("video/mp4")).toBe(true);
+    expect(isMediaMime("application/pdf")).toBe(false);
+    expect(isMediaMime(undefined)).toBe(false);
+  });
+
+  it("queues media for background transcription instead of reading it inline", async () => {
+    const f = new File(["bytes"], "meeting.mp3", { type: "audio/mpeg" });
+    const attached = await processAttachedFile(f);
+    expect(attached).toMatchObject({ name: "meeting.mp3", content: "", persistOnly: true, media: true });
+    const big = new File([], "huge.mp4");
+    Object.defineProperty(big, "size", { value: MAX_MEDIA_FILE_BYTES + 1 });
+    await expect(processAttachedFile(big)).rejects.toThrow(/exceeds maximum size of 100 MB/);
+  });
+
+  it("tells the model a recording is transcribing rather than pasting content", () => {
+    const text = formatPromptWithFiles("Summarize it", [
+      { id: "1", name: "meeting.mp3", size: 10, type: "audio/mpeg", content: "", persistOnly: true, media: true },
+    ]);
+    expect(text).toContain('Attached recording "meeting.mp3" is being transcribed');
+    expect(text).toContain("search_documents");
+    expect(text.trim().endsWith("Summarize it")).toBe(true);
+    expect(text).not.toContain("--- File:");
+  });
+});
+
+describe("statusLabel", () => {
+  it("shows transcription progress for media only", () => {
+    expect(statusLabel({ mime: "audio/mpeg", status: "processing", progress: 42 })).toBe("transcribing 42%");
+    expect(statusLabel({ mime: "video/mp4", status: "processing" })).toBe("transcribing");
+    expect(statusLabel({ mime: "application/pdf", status: "processing", progress: 10 })).toBe("processing");
+    expect(statusLabel({ mime: "audio/mpeg", status: "ready", progress: 100 })).toBe("ready");
   });
 });

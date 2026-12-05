@@ -82,7 +82,9 @@ type documentJSON struct {
 	Status         string `json:"status"`
 	Error          string `json:"error,omitempty"`
 	ChunkCount     int    `json:"chunkCount"`
-	CreatedAt      string `json:"createdAt"`
+	// Progress is the 0-100 transcription progress of a media document.
+	Progress  int    `json:"progress,omitempty"`
+	CreatedAt string `json:"createdAt"`
 }
 
 func documentToJSON(d storage.Document) documentJSON {
@@ -97,8 +99,17 @@ func documentToJSON(d storage.Document) documentJSON {
 	return documentJSON{
 		ProjectID: pid, ConversationID: cid, Attempts: d.Attempts,
 		ID: d.ID, Filename: d.Filename, Mime: d.Mime, SizeBytes: d.SizeBytes,
-		Status: d.Status, Error: d.Error, ChunkCount: d.ChunkCount, CreatedAt: d.CreatedAt.UTC().Format(timeRFC3339),
+		Status: d.Status, Error: d.Error, ChunkCount: d.ChunkCount, Progress: progressOf(d), CreatedAt: d.CreatedAt.UTC().Format(timeRFC3339),
 	}
+}
+
+// progressOf exposes transcription progress only while a media document is
+// being processed.
+func progressOf(d storage.Document) int {
+	if d.Status == storage.DocProcessing && rag.IsMediaMime(d.Mime) {
+		return d.Progress
+	}
+	return 0
 }
 
 // ragDisabled reports whether the retrieval stack (and with it the
@@ -127,15 +138,23 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	ext := strings.ToLower(filepath.Ext(header.Filename))
-	mime, ok := allowedUploadTypes[ext]
-	if !ok {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "allowed types: pdf, docx, xlsx, pptx, txt, md, csv, tsv, json, code files")
-		return
-	}
-
 	max := s.deps.Cfg.RAG.MaxUploadBytes
 	if max <= 0 {
 		max = 20 << 20
+	}
+	mime, ok := allowedUploadTypes[ext]
+	if !ok {
+		mm, isMedia, refusal := s.mediaUploadType(ext)
+		switch {
+		case refusal != "":
+			writeError(w, http.StatusUnprocessableEntity, "transcription_disabled", refusal)
+			return
+		case isMedia:
+			mime, max = mm, s.mediaMaxBytes()
+		default:
+			writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "allowed types: pdf, docx, xlsx, pptx, txt, md, csv, tsv, json, code files, audio and video")
+			return
+		}
 	}
 	content, err := io.ReadAll(io.LimitReader(file, max+1))
 	if err != nil {

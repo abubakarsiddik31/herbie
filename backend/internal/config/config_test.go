@@ -508,3 +508,50 @@ func TestLoadGolemSeamDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("overrides: %+v", cfg)
 	}
 }
+
+func researchEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("DATABASE_URL", "postgres://localhost/gc")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("GEMINI_API_KEY", "k")
+}
+
+func TestResearchDefaults(t *testing.T) {
+	researchEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ResearchEnabled || cfg.ResearchConcurrency != 1 || cfg.ResearchMaxActivePerUser != 2 ||
+		cfg.ResearchMaxSources != 10 || cfg.ResearchMaxSubQueries != 5 {
+		t.Fatalf("defaults: %+v", cfg)
+	}
+	if cfg.ResearchMaxTokens != 400_000 || cfg.ResearchMaxMicroUSD != 2_000_000 {
+		t.Fatalf("per-run caps: %d tokens, %d micro-USD", cfg.ResearchMaxTokens, cfg.ResearchMaxMicroUSD)
+	}
+}
+
+func TestResearchOverrides(t *testing.T) {
+	researchEnv(t)
+	t.Setenv("RESEARCH_ENABLED", "false")
+	t.Setenv("RESEARCH_MAX_TOKENS_PER_RUN", "0")
+	t.Setenv("RESEARCH_MAX_USD_PER_RUN", "0.5")
+	t.Setenv("RESEARCH_MAX_SOURCES", "4")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ResearchEnabled || cfg.ResearchMaxTokens != 0 || cfg.ResearchMaxMicroUSD != 500_000 || cfg.ResearchMaxSources != 4 {
+		t.Fatalf("overrides: %+v", cfg)
+	}
+}
+
+func TestResearchBadCapsFail(t *testing.T) {
+	for _, kv := range [][2]string{{"RESEARCH_MAX_USD_PER_RUN", "-1"}, {"RESEARCH_MAX_USD_PER_RUN", "abc"}, {"RESEARCH_MAX_TOKENS_PER_RUN", "-5"}} {
+		researchEnv(t)
+		t.Setenv(kv[0], kv[1])
+		if _, err := Load(); err == nil {
+			t.Fatalf("%s=%s must fail", kv[0], kv[1])
+		}
+	}
+}

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ApiError, BASE, apiFetch, tryRefresh } from "@/lib/api";
 import { useAuth } from "@/stores/auth";
+import { MEDIA_ACCEPT } from "@/lib/files";
 import type { DocumentRec } from "@/lib/types";
 
 export function useDocuments() {
@@ -100,7 +101,7 @@ export function uploadWithProgress(
   });
 }
 
-const ACCEPTED = ".txt,.md,.pdf,.docx,.xlsx,.pptx,.csv,.tsv,.json,.yaml,.yml,.py,.js,.ts,.tsx,.jsx,.go,.rs,.sh,.sql";
+const ACCEPTED = `.txt,.md,.pdf,.docx,.xlsx,.pptx,.csv,.tsv,.json,.yaml,.yml,.py,.js,.ts,.tsx,.jsx,.go,.rs,.sh,.sql,${MEDIA_ACCEPT}`;
 
 export function useDocumentActions() {
   const queryClient = useQueryClient();

@@ -185,6 +185,10 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Images != nil {
 		imageKeys, _ = s.deps.Images.ObjectKeys(r.Context(), userID, "", "")
 	}
+	if s.deps.Audio != nil {
+		audioKeys, _ := s.deps.Audio.ObjectKeys(r.Context(), userID, "", "")
+		imageKeys = append(imageKeys, audioKeys...)
+	}
 	err := s.deps.Account.Delete(r.Context(), userID, req.Password)
 	switch {
 	case errors.Is(err, auth.ErrInvalidPassword):
