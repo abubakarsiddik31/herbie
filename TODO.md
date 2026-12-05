@@ -68,7 +68,7 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 ### P2 — new differentiators (after P0/P1)
 
 - [ ] Deep Research: plan -> parallel web searches -> read sources -> verify -> cited report, runnable in the background through bots (golem `planning`).
-- [ ] Artifacts/Canvas 2.0: editable documents, downloadable MD/PDF/DOCX/XLSX/PPTX, iterate on generated files; reuse the existing HTML/SVG/Mermaid preview.
+- [x] Artifacts/Canvas 2.0 (#35): editable documents, downloadable MD/PDF/DOCX/XLSX/PPTX, iterate on generated files; reuses the existing HTML/SVG/Mermaid preview.
 - [ ] Image generation and editing (OpenAI/Gemini/local), gallery, image-aware follow-ups.
 - [ ] Audio: TTS voices, podcast/meeting transcription, audio messages, read-aloud for long documents.
 - [ ] Connectors: Google Drive, Notion, Gmail, Slack, Obsidian; scheduled digests/briefings; email/Slack/WhatsApp assistant channels.
