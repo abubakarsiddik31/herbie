@@ -74,6 +74,11 @@ func (s *Server) handleEditMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	releaseBudget, ok := s.admitRun(w, ctx, userID, &spec)
+	if !ok {
+		return
+	}
+	defer releaseBudget()
 
 	target, err := s.deps.Msgs.ByID(ctx, msgID, userID)
 	if err != nil {
@@ -191,6 +196,11 @@ func (s *Server) handleRegenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	releaseBudget, ok := s.admitRun(w, ctx, userID, &spec)
+	if !ok {
+		return
+	}
+	defer releaseBudget()
 
 	rows, err := s.deps.Msgs.ForConversation(ctx, convID, userID)
 	if err != nil {

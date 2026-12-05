@@ -165,3 +165,25 @@ describe("CommandPalette", () => {
     await waitFor(() => expect(semanticParam).toBe("1"));
   });
 });
+
+describe("CommandPalette accessibility", () => {
+  it("exposes a combobox controlling a listbox with an active option", async () => {
+    renderPalette();
+    const input = screen.getByRole("combobox", { name: "Command palette input" });
+    const listbox = screen.getByRole("listbox");
+    expect(input).toHaveAttribute("aria-controls", listbox.id);
+    const options = screen.getAllByRole("option");
+    expect(options[0]).toHaveAttribute("aria-selected", "true");
+    expect(input).toHaveAttribute("aria-activedescendant", options[0].id);
+    await userEvent.type(input, "{ArrowDown}");
+    expect(screen.getAllByRole("option")[1]).toHaveAttribute("aria-selected", "true");
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getAllByRole("option")[1].id);
+  });
+
+  it("announces the empty state", async () => {
+    renderPalette();
+    await userEvent.type(screen.getByRole("combobox"), "zzzzqq");
+    expect(await screen.findByRole("status")).toHaveTextContent("No commands found.");
+    expect(screen.getByRole("combobox")).not.toHaveAttribute("aria-activedescendant");
+  });
+});

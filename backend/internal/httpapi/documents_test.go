@@ -27,6 +27,60 @@ type fakeDocs struct {
 	seq     int
 	status  []string
 	deleted []string
+	quota   storage.DocQuota // ignored: the handler's configured quota is passed in
+}
+
+func (f *fakeDocs) CreateChecked(ctx context.Context, d storage.Document, q storage.DocQuota) (storage.Document, error) {
+	var count int
+	var bytes int64
+	for _, r := range f.rows {
+		if r.UserID != d.UserID {
+			continue
+		}
+		count++
+		bytes += r.SizeBytes
+		sameScope := (r.ProjectID == nil && d.ProjectID == nil) || (r.ProjectID != nil && d.ProjectID != nil && *r.ProjectID == *d.ProjectID)
+		if sameScope && d.ContentHash != "" && r.ContentHash == d.ContentHash {
+			return storage.Document{}, &storage.DuplicateDocumentError{Existing: r}
+		}
+	}
+	if (q.MaxCount > 0 && count+1 > q.MaxCount) || (q.MaxBytes > 0 && bytes+d.SizeBytes > q.MaxBytes) {
+		return storage.Document{}, &storage.QuotaExceededError{Usage: storage.DocUsage{Count: count, Bytes: bytes}, Quota: q}
+	}
+	return f.Create(ctx, d)
+}
+
+func (f *fakeDocs) Retry(_ context.Context, id, userID string) (storage.Document, error) {
+	for i := range f.rows {
+		if f.rows[i].ID == id && f.rows[i].UserID == userID {
+			if f.rows[i].Status != storage.DocFailed {
+				return storage.Document{}, storage.ErrNotRetryable
+			}
+			f.rows[i].Status, f.rows[i].Error, f.rows[i].Attempts = storage.DocPending, "", 0
+			return f.rows[i], nil
+		}
+	}
+	return storage.Document{}, storage.ErrNotFound
+}
+
+func (f *fakeDocs) ListLibrary(_ context.Context, userID string) ([]storage.Document, error) {
+	var out []storage.Document
+	for _, d := range f.rows {
+		if d.UserID == userID && d.ProjectID == nil {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeDocs) ReadyIDsLibrary(_ context.Context, userID string) ([]string, error) {
+	var out []string
+	for _, d := range f.rows {
+		if d.UserID == userID && d.ProjectID == nil && d.Status == "ready" {
+			out = append(out, d.ID)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeDocs) Create(_ context.Context, d storage.Document) (storage.Document, error) {
@@ -156,6 +210,15 @@ func (f *fakeObjects) Delete(_ context.Context, key string) error {
 	}
 	return nil
 }
+func (f *fakeObjects) List(_ context.Context, prefix string) ([]storage.ObjectInfo, error) {
+	var out []storage.ObjectInfo
+	for k, v := range f.stored {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, storage.ObjectInfo{Key: k, Size: int64(len(v)), LastModified: time.Now().Add(-48 * time.Hour)})
+		}
+	}
+	return out, nil
+}
 func (f *fakeObjects) Get(_ context.Context, key string) (io.ReadSeekCloser, error) {
 	if f.stored != nil {
 		if b, ok := f.stored[key]; ok {
@@ -169,6 +232,11 @@ func (f *fakeObjects) Get(_ context.Context, key string) (io.ReadSeekCloser, err
 
 func newDocsServer(t *testing.T, maxUpload int64) (http.Handler, string, *fakeDocs, *fakeRag, *fakeVectors, *fakeObjects) {
 	t.Helper()
+	return newDocsServerWith(t, maxUpload, nil)
+}
+
+func newDocsServerWith(t *testing.T, maxUpload int64, tweak func(*config.Config)) (http.Handler, string, *fakeDocs, *fakeRag, *fakeVectors, *fakeObjects) {
+	t.Helper()
 	tm, err := auth.NewTokenMaker(testSecret)
 	if err != nil {
 		t.Fatal(err)
@@ -176,6 +244,9 @@ func newDocsServer(t *testing.T, maxUpload int64) (http.Handler, string, *fakeDo
 	cfg := config.Config{}
 	cfg.RAG.MaxUploadBytes = maxUpload
 	cfg.RAG.EmbeddingModel = "gemini-embedding-001"
+	if tweak != nil {
+		tweak(&cfg)
+	}
 	docs, fr, fv, fo := &fakeDocs{}, &fakeRag{}, &fakeVectors{}, &fakeObjects{}
 	h := NewServer(ServerDeps{
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -217,32 +288,111 @@ func uploadDoc(t *testing.T, h http.Handler, token, filename, content string) *h
 
 // --- tests ---
 
-func TestUploadDocumentHappy(t *testing.T) {
-	h, token, docs, fr, fv, fo := newDocsServer(t, 20<<20)
-	fr.chunks = 2
+func TestUploadDocumentQueuesPending(t *testing.T) {
+	h, token, docs, fr, _, fo := newDocsServer(t, 20<<20)
 	rec := uploadDoc(t, h, token, "notes.md", "hello\n\nworld")
-	if rec.Code != http.StatusCreated {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
 	var got documentJSON
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "ready" || got.ChunkCount != 2 || got.Filename != "notes.md" {
+	if got.Status != "pending" || got.Filename != "notes.md" {
 		t.Fatalf("document: %+v", got)
 	}
-	if fr.calls != 1 {
-		t.Fatalf("ingest calls: %d", fr.calls)
+	// Ingestion is the worker's job: the request neither indexes nor blocks.
+	if fr.calls != 0 {
+		t.Fatalf("upload must not ingest inline, calls: %d", fr.calls)
 	}
-	// The row ends ready and the object key carries the generated id.
-	if len(docs.rows) != 1 || docs.rows[0].Status != "ready" {
+	if len(docs.rows) != 1 || docs.rows[0].Status != "pending" || docs.rows[0].ContentHash == "" {
 		t.Fatalf("rows: %+v", docs.rows)
 	}
-	if !strings.HasPrefix(docs.rows[0].ObjectKey, "u-1/") || !strings.HasSuffix(docs.rows[0].ObjectKey, "/notes.md") {
-		t.Fatalf("object key: %q", docs.rows[0].ObjectKey)
+	key := docs.rows[0].ObjectKey
+	if !strings.HasPrefix(key, "u-1/") || !strings.HasSuffix(key, "/notes.md") {
+		t.Fatalf("object key: %q", key)
 	}
-	_ = fv
-	_ = fo
+	if string(fo.stored[key]) != "hello\n\nworld" {
+		t.Fatalf("original not stored: %q", fo.stored[key])
+	}
+}
+
+func TestUploadDocumentDuplicateRejected(t *testing.T) {
+	h, token, docs, _, _, fo := newDocsServer(t, 20<<20)
+	if rec := uploadDoc(t, h, token, "a.txt", "same bytes"); rec.Code != http.StatusAccepted {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	rec := uploadDoc(t, h, token, "renamed.txt", "same bytes")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "duplicate_document") || !strings.Contains(rec.Body.String(), `"existing"`) {
+		t.Fatalf("body: %s", rec.Body.String())
+	}
+	if len(docs.rows) != 1 || len(fo.stored) != 1 {
+		t.Fatalf("duplicate must not add a row or object: rows=%d objects=%d", len(docs.rows), len(fo.stored))
+	}
+}
+
+func TestUploadDocumentQuotaRejected(t *testing.T) {
+	h, token, docs, _, _, _ := newDocsServerWith(t, 20<<20, func(c *config.Config) { c.RAG.MaxDocsPerUser = 1 })
+	if rec := uploadDoc(t, h, token, "a.txt", "one"); rec.Code != http.StatusAccepted {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	rec := uploadDoc(t, h, token, "b.txt", "two")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "quota_exceeded") {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(docs.rows) != 1 {
+		t.Fatalf("rows: %d", len(docs.rows))
+	}
+}
+
+func TestUploadDocumentQuotaBytes(t *testing.T) {
+	h, token, _, _, _, _ := newDocsServerWith(t, 20<<20, func(c *config.Config) { c.RAG.MaxDocBytesPerUser = 5 })
+	if rec := uploadDoc(t, h, token, "a.txt", "1234"); rec.Code != http.StatusAccepted {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	if rec := uploadDoc(t, h, token, "b.txt", "xy"); rec.Code != http.StatusForbidden {
+		t.Fatalf("byte quota: %d", rec.Code)
+	}
+}
+
+func TestRetryDocument(t *testing.T) {
+	h, token, docs, _, _, _ := newDocsServer(t, 20<<20)
+	_, _ = docs.Create(context.Background(), storage.Document{ID: "d1", UserID: "u-1", Status: "failed", Error: "boom", Attempts: 4})
+	_, _ = docs.Create(context.Background(), storage.Document{ID: "d2", UserID: "u-1", Status: "ready"})
+	_, _ = docs.Create(context.Background(), storage.Document{ID: "d3", UserID: "other", Status: "failed"})
+	post := func(id string) *httptest.ResponseRecorder {
+		req, _ := http.NewRequest(http.MethodPost, "/api/documents/"+id+"/retry", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := post("d1"); rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"pending"`) {
+		t.Fatalf("retry failed doc: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post("d2"); rec.Code != http.StatusConflict {
+		t.Fatalf("retry ready doc: %d", rec.Code)
+	}
+	if rec := post("d3"); rec.Code != http.StatusNotFound {
+		t.Fatalf("retry foreign doc: %d", rec.Code)
+	}
+}
+
+func TestListDocumentsExcludesProjectFiles(t *testing.T) {
+	h, token, docs, _, _, _ := newDocsServer(t, 20<<20)
+	pid := "p1"
+	_, _ = docs.Create(context.Background(), storage.Document{ID: "d1", UserID: "u-1", Filename: "lib.txt"})
+	_, _ = docs.Create(context.Background(), storage.Document{ID: "d2", UserID: "u-1", Filename: "proj.txt", ProjectID: &pid})
+	req, _ := http.NewRequest(http.MethodGet, "/api/documents", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "lib.txt") || strings.Contains(rec.Body.String(), "proj.txt") {
+		t.Fatalf("library must hide project files: %s", rec.Body.String())
+	}
 }
 
 func TestUploadDocumentTypeRejected(t *testing.T) {
@@ -283,25 +433,6 @@ func TestUploadDocumentDisabled(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "rag_disabled") {
 		t.Fatalf("body: %s", rec.Body.String())
-	}
-}
-
-func TestUploadDocumentIngestFailsKeepsRow(t *testing.T) {
-	h, token, docs, fr, _, _ := newDocsServer(t, 20<<20)
-	fr.err = context.DeadlineExceeded
-	rec := uploadDoc(t, h, token, "a.txt", "x")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
-	}
-	var got documentJSON
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != "failed" || got.Error == "" {
-		t.Fatalf("failed document: %+v", got)
-	}
-	if len(docs.rows) != 1 {
-		t.Fatal("the row must be kept on failure")
 	}
 }
 
@@ -381,10 +512,10 @@ func TestHandleExtractTextCSV(t *testing.T) {
 func TestUploadDocumentMultiFormat(t *testing.T) {
 	h, token, docs, fr, _, _ := newDocsServer(t, 20<<20)
 	rec := uploadDoc(t, h, token, "data.csv", "id,name\n1,alpha")
-	if rec.Code != http.StatusCreated {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	if fr.calls != 1 || len(docs.rows) != 1 {
+	if fr.calls != 0 || len(docs.rows) != 1 {
 		t.Fatalf("calls %d rows %d", fr.calls, len(docs.rows))
 	}
 }
@@ -416,7 +547,7 @@ func TestGetDocumentContent(t *testing.T) {
 	h, token, docs, fr, _, fo := newDocsServer(t, 20<<20)
 	fr.chunks = 2
 	uploadRec := uploadDoc(t, h, token, "sample.md", "# Sample Document\n\nThis is parsed markdown.")
-	if uploadRec.Code != http.StatusCreated {
+	if uploadRec.Code != http.StatusAccepted {
 		t.Fatalf("upload status %d: %s", uploadRec.Code, uploadRec.Body.String())
 	}
 	var uploaded documentJSON
@@ -452,5 +583,54 @@ func TestGetDocumentContent(t *testing.T) {
 	}
 	if res.Filename != "sample.md" || !strings.Contains(res.Text, "This is parsed markdown.") {
 		t.Fatalf("unexpected content: %+v", res)
+	}
+}
+
+func TestGetDocumentPage(t *testing.T) {
+	h, token, docs, _, _, fo := newDocsServer(t, 20<<20)
+	uploadRec := uploadDoc(t, h, token, "scan.pdf", "%PDF-1.4 stub")
+	if uploadRec.Code != http.StatusAccepted {
+		t.Fatalf("upload status %d: %s", uploadRec.Code, uploadRec.Body.String())
+	}
+	var uploaded documentJSON
+	_ = json.Unmarshal(uploadRec.Body.Bytes(), &uploaded)
+	pages := `[{"page":1,"text":"first page"},{"page":3,"text":"Total due 4200","ocr":true}]`
+	_ = fo.Put(context.Background(), rag.PagesObjectKey(docs.rows[0].ObjectKey), "application/json", strings.NewReader(pages), 0)
+
+	get := func(id, page, auth string) *httptest.ResponseRecorder {
+		req, _ := http.NewRequest(http.MethodGet, "/api/documents/"+id+"/pages/"+page, nil)
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := get(uploaded.ID, "3", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: %d", rec.Code)
+	}
+	rec := get(uploaded.ID, "3", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var res struct {
+		Page      int    `json:"page"`
+		PageCount int    `json:"pageCount"`
+		Text      string `json:"text"`
+		OCR       bool   `json:"ocr"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	if res.Page != 3 || res.PageCount != 3 || res.Text != "Total due 4200" || !res.OCR {
+		t.Fatalf("unexpected page: %+v", res)
+	}
+	if rec := get(uploaded.ID, "2", token); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing page: %d", rec.Code)
+	}
+	if rec := get(uploaded.ID, "0", token); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad page: %d", rec.Code)
+	}
+	if rec := get("no-such-doc", "1", token); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown doc: %d", rec.Code)
 	}
 }

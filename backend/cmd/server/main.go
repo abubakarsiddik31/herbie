@@ -22,14 +22,21 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/config"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/cost"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/health"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/httpapi"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/ingest"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mailer"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/weaviate"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 	"github.com/abubakarsiddik31/golem/model"
+	"github.com/abubakarsiddik31/golem/pdfextract"
 )
+
+// version is stamped into trace resources; override with -ldflags "-X main.version=...".
+var version = "dev"
 
 func main() {
 	sub, rest, handled, err := dispatch(os.Args[1:])
@@ -110,6 +117,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	tracing, err := telemetry.Setup(ctx, cfg.TracingEnabled, version, log)
+	if err != nil {
+		log.Warn("tracing disabled: setup failed", "err", err)
+		tracing, _ = telemetry.Setup(ctx, false, version, log)
+	}
+	if tracing.Enabled() {
+		log.Info("tracing enabled")
+	}
+	defer func() { _ = tracing.Shutdown(context.Background()) }()
+
 	modelKeys := chat.ProviderKeys{
 		Gemini: cfg.GeminiAPIKey, GeminiBaseURL: cfg.GeminiBaseURL,
 		OpenAI: cfg.OpenAIAPIKey, OpenAIBaseURL: cfg.OpenAIBaseURL,
@@ -127,12 +144,18 @@ func main() {
 		log.Error("agent", "err", err)
 		os.Exit(1)
 	}
+	if t := tracing.Agent(); t != nil {
+		agent = agent.WithTracer(t)
+	}
 
 	// The RAG stack boots only when explicitly enabled: embedder, vector
 	// store, and object store all need the rag compose profile running.
 	var ragSearch httpapi.RagSearchFunc
 	var ragRunner httpapi.RagRunner
 	var ragEmbedder *rag.Embedder
+	docStore := storage.NewDocuments(pool)
+	var ingestWake func()
+	var startIngest func(rates cost.Table)
 	// Build the external stores even when RAG serving is off: account
 	// deletion must still be able to remove originals and vectors from a
 	// previously enabled deployment. Connections are lazy.
@@ -181,10 +204,47 @@ func main() {
 				svc.WithRanker(rag.NewRanker(client, cfg.RAG.RerankModel))
 			}
 		}
+		if cfg.RAG.OCRModel != "" {
+			if client, err := registry.Resolve(chat.RunSpec{Model: cfg.RAG.OCRModel}); err != nil {
+				log.Warn("ocr disabled: model unresolvable", "model", cfg.RAG.OCRModel, "err", err)
+			} else if eng, err := pdfextract.NewModelOCR(client); err != nil {
+				log.Warn("ocr disabled", "err", err)
+			} else {
+				svc.WithOCR(eng)
+				log.Info("ocr enabled", "model", cfg.RAG.OCRModel)
+			}
+		}
 		ragSearch = func(ctx context.Context, userID, query string, k int, docIDs []string) ([]rag.Scored, rag.UsageReport, error) {
 			return svc.Search(ctx, userID, query, rag.SearchOptions{TopK: k, DocIDs: docIDs})
 		}
 		ragRunner = svc
+		startIngest = func(rates cost.Table) {
+			usageStore := storage.NewUsage(pool)
+			worker := ingest.NewWorker(docStore, svc, func(ctx context.Context, doc storage.Document, u rag.EmbedUsage) {
+				id := doc.ID
+				if u.OCRIn > 0 || u.OCROut > 0 {
+					_ = usageStore.Add(ctx, storage.UsageEvent{
+						UserID: doc.UserID, Kind: "ocr", Model: cfg.RAG.OCRModel, DocumentID: &id,
+						InputTokens: u.OCRIn, OutputTokens: u.OCROut,
+						CostMicros: rates.RatesFor(cfg.RAG.OCRModel).ChatCostMicros(u.OCRIn, u.OCROut),
+					})
+				}
+				if u.InputTokens == 0 {
+					return
+				}
+				_ = usageStore.Add(ctx, storage.UsageEvent{
+					UserID: doc.UserID, Kind: "embedding", Model: cfg.RAG.EmbeddingModel, DocumentID: &id,
+					InputTokens: u.InputTokens, Estimated: u.Estimated,
+					CostMicros: rates.RatesFor(cfg.RAG.EmbeddingModel).ChatCostMicros(u.InputTokens, 0),
+				})
+			}, ingest.Config{
+				MaxAttempts: cfg.RAG.IngestMaxAttempts, Workers: cfg.RAG.IngestWorkers, BackoffBase: cfg.RAG.IngestBackoffBase,
+			}, log)
+			ingestWake = worker.Wake
+			go worker.Run(ctx)
+			sweeper := &ingest.Sweeper{Docs: docStore, Vectors: vs, Objects: objs, Grace: time.Hour, Log: log}
+			go sweeper.Run(ctx, 6*time.Hour)
+		}
 		log.Info("rag enabled", "model", cfg.RAG.EmbeddingModel, "weaviate", cfg.RAG.WeaviateURL, "minio", cfg.RAG.MinIOEndpoint)
 	}
 
@@ -239,9 +299,36 @@ func main() {
 		Default: cost.Rates{ChatInputPerM: cfg.ChatInputRate, ChatOutputPerM: cfg.ChatOutputRate},
 		ByModel: byModel,
 	}
+	if startIngest != nil {
+		startIngest(rates)
+	}
 	var titles httpapi.TitleGenerator
 	if cfg.TitleModel != "" {
 		titles = chat.NewTitleGenerator(registry, cfg.TitleModel)
+	}
+	var memoryCapture httpapi.MemoryExtractor
+	if cfg.MemoryCaptureModel != "" {
+		memoryCapture = chat.NewMemoryExtractor(registry, cfg.MemoryCaptureModel)
+	}
+
+	usageStore := storage.NewUsage(pool)
+
+	readyChecks := []health.Check{
+		{Name: "postgres", Hard: true, Ping: pool.Ping},
+		{Name: "weaviate", Hard: cfg.RAG.Enabled, Ping: vs.Ready},
+		{Name: "minio", Hard: cfg.RAG.Enabled},
+	}
+	if minioStore, ok := objects.(*storage.MinIOStore); ok {
+		readyChecks[2].Ping = minioStore.Ping
+	}
+
+	readyChecker := health.NewChecker(readyChecks, cfg.ReadyCheckTimeout, 2*time.Second)
+	var metrics *telemetry.Metrics
+	if cfg.MetricsEnabled {
+		metrics = telemetry.NewMetrics()
+		metrics.RegisterDependencies(readyChecker)
+		metrics.RegisterQueueDepth(storage.NewBotRuns(pool).CountQueued, 5*time.Second, 2*time.Second)
+		go refreshReadiness(ctx, readyChecker, 15*time.Second)
 	}
 
 	// Optional golem seams: moderation guards (off unless enabled with
@@ -292,12 +379,17 @@ func main() {
 		Feedback:         storage.NewFeedback(pool),
 		MessageSearch:    storage.NewMessageSearch(pool),
 		UserProviderKeys: storage.NewUserProviderKeys(pool),
+		ProviderSettings: storage.NewProviderSettings(pool),
+		AppSettings:      storage.NewAppSettings(pool),
 		Titles:           titles,
+		MemoryCapture:    memoryCapture,
 		Shares:           storage.NewShares(pool),
 		Profiles:         users,
 		Users:            users,
 		Memories:         storage.NewMemories(pool),
-		Usage:            storage.NewUsage(pool),
+		Usage:            usageStore,
+		Spend:            usageStore,
+		Budgets:          storage.NewBudgets(pool),
 		Tools:            storage.NewTools(pool),
 		Pending:          storage.NewPendingCalls(pool),
 		Bots:             storage.NewBots(pool),
@@ -312,7 +404,8 @@ func main() {
 		WebSearch:        webSearch,
 		Compactor:        compactor,
 		RAG:              ragRunner,
-		Docs:             storage.NewDocuments(pool),
+		Docs:             docStore,
+		IngestWake:       ingestWake,
 		Projects:         storage.NewProjects(pool),
 		Workflows:        storage.NewWorkflows(pool),
 		MCPServers:       storage.NewMCPServers(pool),
@@ -321,6 +414,9 @@ func main() {
 		Vectors:          vectors,
 		Objects:          objects,
 		Account:          storage.NewAccounts(pool),
+		Ready:            readyChecker,
+		Metrics:          metrics,
+		Tracing:          tracing,
 		SemanticEmbedder: semanticEmbedder,
 	})
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
@@ -349,6 +445,22 @@ func main() {
 		log.Error("shutdown", "err", err)
 	}
 	log.Info("stopped")
+}
+
+// refreshReadiness keeps the dependency gauge fresh when nothing else is
+// polling /readyz. It goes through the checker, so it shares the cache and
+// coalescing with real readiness requests.
+func refreshReadiness(ctx context.Context, checker *health.Checker, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		checker.Report(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // oauthProviders builds the configured social-login providers in display

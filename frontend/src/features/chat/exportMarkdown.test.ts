@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Conversation } from "@/lib/types";
-import { conversationFilename, downloadMarkdown, toMarkdown } from "./exportMarkdown";
+import { conversationFilename, downloadMarkdown, toJSON, toMarkdown, toPrintHtml } from "./exportMarkdown";
 
 const conv: Conversation = {
   id: "c1", title: "Moon Facts", createdAt: "", updatedAt: "",
@@ -72,5 +72,31 @@ describe("downloadMarkdown", () => {
     expect(anchor.href).toBe("blob:url");
     expect(revoke).toHaveBeenCalledWith("blob:url");
     click.mockRestore();
+  });
+});
+
+describe("toJSON / toPrintHtml", () => {
+  const msgs = [
+    msg({ id: "m1", role: "user", content: "<b>hi</b>" }),
+    msg({ id: "m2", role: "assistant", content: "hello" }),
+  ];
+
+  it("serializes turns with roles and content", () => {
+    const out = JSON.parse(toJSON(conv, msgs));
+    expect(out.title).toBe("Moon Facts");
+    expect(out.messages.map((m: { role: string }) => m.role)).toEqual(["user", "assistant"]);
+    expect(out.messages[1].content).toBe("hello");
+  });
+
+  it("escapes message HTML in the print view", () => {
+    const html = toPrintHtml(conv, msgs);
+    expect(html).toContain("&lt;b&gt;hi&lt;/b&gt;");
+    expect(html).not.toContain("<b>hi</b>");
+  });
+
+  it("names exports by extension", () => {
+    expect(conversationFilename("Moon Facts", new Date("2026-01-02T00:00:00Z"), "json")).toBe(
+      "herbie-moon-facts-2026-01-02.json",
+    );
   });
 });

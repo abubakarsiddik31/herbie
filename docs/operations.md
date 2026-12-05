@@ -216,3 +216,21 @@ with no SQL statement, or is missing from `atlas.sum`.
 - Before releasing a risky migration, rehearse it: restore the latest backup
   into a throwaway database (`scripts/restore.sh ... --target-url`), point a local
   server at it and run `server migrate`.
+
+## OCR for scanned PDFs
+
+Scanned PDFs (pages that are images with no text layer) are indexed only when OCR is
+configured. Set `OCR_MODEL` to a vision-capable model from the catalog (for example
+`gemini-2.5-flash`); the page images are sent to that provider, so it is **off by default**.
+No extra binary is needed.
+
+- OCR off: a PDF with no readable text fails permanently with
+  `... is a scanned PDF (N pages without a text layer) and OCR is unavailable: set OCR_MODEL ...`
+  (visible on the document in the UI). Mixed PDFs index their text pages and skip the scans.
+  After setting `OCR_MODEL`, use **Retry** on the failed document.
+- OCR on: each scanned page is transcribed to Markdown, chunked with its page number, and cached
+  in `pages.json` next to the original in object storage (OCR is paid per page, so it is never
+  re-run for previews). Spend is recorded in the usage ledger as kind `ocr`.
+- Citations with a page number open a page preview (`GET /api/documents/{id}/pages/{n}`);
+  OCR'd pages are badged. Documents indexed before this feature fall back to re-reading the
+  text layer of the original.

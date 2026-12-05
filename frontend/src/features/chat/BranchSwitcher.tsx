@@ -15,11 +15,15 @@ export function BranchSwitcher({
   const atStart = branch.index <= 0;
   const atEnd = branch.index >= branch.count - 1;
   return (
-    <div className="flex items-center gap-0.5 text-[11px] text-muted-foreground/60">
+    <div
+      role="group"
+      aria-label={`Branch ${branch.index + 1} of ${branch.count}`}
+      className="flex items-center gap-0.5 text-[11px] text-muted-foreground/60"
+    >
       <Button
         variant="ghost"
         size="icon-xs"
-        className="size-5 text-muted-foreground/60 hover:text-foreground"
+        className="size-5 text-muted-foreground/60 hover:text-foreground max-md:size-9"
         aria-label="Previous branch"
         title="Previous branch"
         disabled={disabled || atStart}
@@ -27,13 +31,13 @@ export function BranchSwitcher({
       >
         <ChevronLeft className="size-3.5" />
       </Button>
-      <span aria-live="polite">
+      <span aria-hidden="true">
         {branch.index + 1}/{branch.count}
       </span>
       <Button
         variant="ghost"
         size="icon-xs"
-        className="size-5 text-muted-foreground/60 hover:text-foreground"
+        className="size-5 text-muted-foreground/60 hover:text-foreground max-md:size-9"
         aria-label="Next branch"
         title="Next branch"
         disabled={disabled || atEnd}

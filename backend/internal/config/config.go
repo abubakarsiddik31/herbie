@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -45,6 +46,9 @@ type Config struct {
 	// TitleModel enables asynchronous conversation auto-titling; empty keeps
 	// the first-message heuristic title.
 	TitleModel string
+	// MemoryCaptureModel enables automatic memory capture: after each chat
+	// run this model proposes facts for the user to review. Empty disables it.
+	MemoryCaptureModel string
 
 	// AppURL is the public SPA origin used in emailed links (defaults to
 	// FrontendOrigin). EmailVerificationRequired gates password login on a
@@ -61,7 +65,17 @@ type Config struct {
 	AuthRateLimitMax    int
 	AuthRateLimitWindow time.Duration
 	TrustedProxies      []string
-	SMTP                SMTPConfig
+	// ReadyCheckTimeout bounds each dependency probe behind /readyz.
+	ReadyCheckTimeout time.Duration
+	// MetricsEnabled serves Prometheus metrics on /metrics (404 when off).
+	// MetricsToken, when set, is required as a bearer token.
+	MetricsEnabled bool
+	MetricsToken   string
+	// TracingEnabled turns on OTLP trace export. It is derived from the
+	// standard OTEL_EXPORTER_OTLP_(TRACES_)ENDPOINT variables; the exporter
+	// reads endpoint and headers itself, so they are never held in Config.
+	TracingEnabled bool
+	SMTP           SMTPConfig
 	// AllowUserProviderKeys lets users store their own provider keys, which
 	// override the server keys for their runs.
 	AllowUserProviderKeys bool
@@ -76,6 +90,10 @@ type Config struct {
 	// MaxBotsPerUser caps the always-on bots one user may keep (archived
 	// bots do not count toward the limit).
 	MaxBotsPerUser int
+
+	// Budget holds the default per-user spend caps and the warning
+	// threshold; admins override caps per user.
+	Budget BudgetConfig
 
 	// Bot runner: the in-process worker that drains the bot_runs queue.
 	// Enabled defaults on (the queue is simply never drained when off);
@@ -127,6 +145,18 @@ type Config struct {
 	WebSearchRequireApproval bool
 }
 
+// BudgetConfig is the default per-user spend policy. Zero means unlimited;
+// a user's stored override beats these. USD caps are whole micro-USD.
+type BudgetConfig struct {
+	DailyTokens     int64
+	MonthlyTokens   int64
+	DailyMicroUSD   int64
+	MonthlyMicroUSD int64
+	// WarnPercent is the share of a cap (1..100) at which clients start
+	// warning that the budget is nearly spent.
+	WarnPercent int
+}
+
 type RAGConfig struct {
 	Enabled            bool
 	WeaviateURL        string
@@ -140,12 +170,21 @@ type RAGConfig struct {
 	EmbedBatchSize     int
 	EmbeddingInputRate float64
 	MaxUploadBytes     int64
+	// Per-user stored-document quotas (0 = unlimited) and the ingestion queue.
+	MaxDocsPerUser     int
+	MaxDocBytesPerUser int64
+	IngestMaxAttempts  int
+	IngestWorkers      int
+	IngestBackoffBase  time.Duration
 
-	RetrievalAlpha          float64
-	RetrieveMult            int
-	MaxCandidates           int
-	RerankEnabled           bool
-	RerankModel             string
+	RetrievalAlpha float64
+	RetrieveMult   int
+	MaxCandidates  int
+	RerankEnabled  bool
+	RerankModel    string
+	// OCRModel is the vision model that transcribes scanned PDF pages. Empty
+	// (the default) turns OCR off.
+	OCRModel                string
 	ChunkTargetTokens       int
 	ChunkOverlapTokens      int
 	ExpandBefore            int
@@ -260,6 +299,10 @@ func Load() (Config, error) {
 	}
 	if botFileMaxBytes <= 0 {
 		botFileMaxBytes = 262144
+	}
+	budget, err := loadBudget()
+	if err != nil {
+		return Config{}, err
 	}
 	dims, err := envInt("EMBEDDING_DIMS", 768)
 	if err != nil {
@@ -378,6 +421,14 @@ func Load() (Config, error) {
 		}
 		rateWindow = parsed
 	}
+	readyTimeout := 2 * time.Second
+	if raw := os.Getenv("READY_CHECK_TIMEOUT"); raw != "" {
+		parsed, perr := time.ParseDuration(raw)
+		if perr != nil || parsed <= 0 {
+			return Config{}, fmt.Errorf("invalid READY_CHECK_TIMEOUT: %q", raw)
+		}
+		readyTimeout = parsed
+	}
 	var trustedProxies []string
 	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); raw != "" {
 		for _, p := range strings.Split(raw, ",") {
@@ -412,6 +463,7 @@ func Load() (Config, error) {
 		ToolSearchThreshold:       envIntOr("TOOL_SEARCH_THRESHOLD", 30),
 		ToolSearchLimit:           envIntOr("TOOL_SEARCH_LIMIT", 0),
 		OpenAIReplayReasoning:     envBool("OPENAI_REPLAY_REASONING", false),
+		MemoryCaptureModel:        os.Getenv("MEMORY_CAPTURE_MODEL"),
 		AllowUserProviderKeys:     envBool("ALLOW_USER_PROVIDER_KEYS", false),
 		AppURL:                    os.Getenv("APP_URL"),
 		SemanticSearchEnabled:     envBool("SEMANTIC_SEARCH_ENABLED", false),
@@ -420,6 +472,11 @@ func Load() (Config, error) {
 		AuthRateLimitMax:          envIntOr("AUTH_RATE_LIMIT_MAX", 20),
 		AuthRateLimitWindow:       rateWindow,
 		TrustedProxies:            trustedProxies,
+		ReadyCheckTimeout:         readyTimeout,
+		MetricsEnabled:            envBool("METRICS_ENABLED", false),
+		MetricsToken:              os.Getenv("METRICS_TOKEN"),
+		TracingEnabled: os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" ||
+			os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != "",
 		SMTP: SMTPConfig{
 			Host:           os.Getenv("SMTP_HOST"),
 			Port:           smtpPort,
@@ -479,6 +536,7 @@ func Load() (Config, error) {
 		ToolAllowPrivateHosts: envBool("TOOL_ALLOW_PRIVATE_HOSTS", false),
 		MaxToolsPerUser:       maxTools,
 		MaxBotsPerUser:        maxBots,
+		Budget:                budget,
 
 		BotRunnerEnabled:      envBool("BOT_RUNNER_ENABLED", true),
 		BotRunnerConcurrency:  botConc,
@@ -501,12 +559,18 @@ func Load() (Config, error) {
 			EmbedBatchSize:     batch,
 			EmbeddingInputRate: embedRate,
 			MaxUploadBytes:     envInt64("MAX_UPLOAD_BYTES", 20<<20),
+			MaxDocsPerUser:     envIntOr("MAX_DOCS_PER_USER", 500),
+			MaxDocBytesPerUser: envInt64("MAX_DOC_BYTES_PER_USER", 1<<30),
+			IngestMaxAttempts:  envIntOr("INGEST_MAX_ATTEMPTS", 4),
+			IngestWorkers:      envIntOr("INGEST_WORKERS", 2),
+			IngestBackoffBase:  time.Duration(envIntOr("INGEST_BACKOFF_SECONDS", 30)) * time.Second,
 
 			RetrievalAlpha:          alpha,
 			RetrieveMult:            retrieveMult,
 			MaxCandidates:           maxCand,
 			RerankEnabled:           envBool("RERANK_ENABLED", true),
 			RerankModel:             env("RERANK_MODEL", "gemini-2.5-flash"),
+			OCRModel:                os.Getenv("OCR_MODEL"),
 			ChunkTargetTokens:       chunkTarget,
 			ChunkOverlapTokens:      chunkOverlap,
 			ExpandBefore:            envIntOr("EXPAND_BEFORE", 1),
@@ -582,6 +646,60 @@ func (c Config) VaultRing() (*vault.Ring, error) {
 		vault.Key{ID: c.CredentialEncryptionKeyID, Secret: c.CredentialEncryptionKey},
 		c.CredentialEncryptionKeyPrevious...,
 	)
+}
+
+func loadBudget() (BudgetConfig, error) {
+	var b BudgetConfig
+	for _, f := range []struct {
+		key string
+		dst *int64
+	}{
+		{"BUDGET_DEFAULT_DAILY_TOKENS", &b.DailyTokens},
+		{"BUDGET_DEFAULT_MONTHLY_TOKENS", &b.MonthlyTokens},
+	} {
+		n, err := envNonNegInt64(f.key)
+		if err != nil {
+			return BudgetConfig{}, err
+		}
+		*f.dst = n
+	}
+	for _, f := range []struct {
+		key string
+		dst *int64
+	}{
+		{"BUDGET_DEFAULT_DAILY_USD", &b.DailyMicroUSD},
+		{"BUDGET_DEFAULT_MONTHLY_USD", &b.MonthlyMicroUSD},
+	} {
+		usd, err := envFloat(f.key, 0)
+		if err != nil {
+			return BudgetConfig{}, err
+		}
+		if usd < 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
+			return BudgetConfig{}, fmt.Errorf("invalid %s: %q (want a non-negative number)", f.key, os.Getenv(f.key))
+		}
+		*f.dst = int64(math.Round(usd * 1e6))
+	}
+	warn, err := envInt("BUDGET_WARN_PERCENT", 80)
+	if err != nil {
+		return BudgetConfig{}, err
+	}
+	if warn < 1 || warn > 100 {
+		return BudgetConfig{}, fmt.Errorf("invalid BUDGET_WARN_PERCENT: %d (want 1..100)", warn)
+	}
+	b.WarnPercent = warn
+	return b, nil
+}
+
+func envNonNegInt64(key string) (int64, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid %s: %q (want a non-negative integer)", key, v)
+	}
+	return n, nil
 }
 
 func env(key, def string) string {

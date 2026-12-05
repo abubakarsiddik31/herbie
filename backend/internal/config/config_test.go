@@ -391,6 +391,97 @@ func TestLoadVaultKeyRejectsDuplicateID(t *testing.T) {
 	}
 }
 
+func TestLoadReadyCheckTimeout(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/gc")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("GEMINI_API_KEY", "k")
+
+	cfg, err := Load()
+	if err != nil || cfg.ReadyCheckTimeout != 2*time.Second {
+		t.Fatalf("default = %v %v", cfg.ReadyCheckTimeout, err)
+	}
+	t.Setenv("READY_CHECK_TIMEOUT", "750ms")
+	cfg, err = Load()
+	if err != nil || cfg.ReadyCheckTimeout != 750*time.Millisecond {
+		t.Fatalf("override = %v %v", cfg.ReadyCheckTimeout, err)
+	}
+	for _, bad := range []string{"soon", "0s", "-1s"} {
+		t.Setenv("READY_CHECK_TIMEOUT", bad)
+		if _, err := Load(); err == nil {
+			t.Fatalf("READY_CHECK_TIMEOUT=%q accepted", bad)
+		}
+	}
+}
+
+func TestLoadMetricsConfig(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/gc")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("GEMINI_API_KEY", "k")
+	cfg, err := Load()
+	if err != nil || cfg.MetricsEnabled || cfg.MetricsToken != "" {
+		t.Fatalf("defaults = %v %q %v", cfg.MetricsEnabled, cfg.MetricsToken, err)
+	}
+	t.Setenv("METRICS_ENABLED", "true")
+	t.Setenv("METRICS_TOKEN", "tok")
+	cfg, err = Load()
+	if err != nil || !cfg.MetricsEnabled || cfg.MetricsToken != "tok" {
+		t.Fatalf("override = %v %q %v", cfg.MetricsEnabled, cfg.MetricsToken, err)
+	}
+}
+
+func budgetEnv(t *testing.T) {
+	baseVaultEnv(t)
+}
+
+func TestLoadBudgetDefaultsAreUnlimited(t *testing.T) {
+	budgetEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := BudgetConfig{WarnPercent: 80}
+	if cfg.Budget != want {
+		t.Fatalf("Budget = %+v, want %+v", cfg.Budget, want)
+	}
+}
+
+func TestLoadBudgetOverrides(t *testing.T) {
+	budgetEnv(t)
+	t.Setenv("BUDGET_DEFAULT_DAILY_TOKENS", "1000")
+	t.Setenv("BUDGET_DEFAULT_MONTHLY_TOKENS", "25000")
+	t.Setenv("BUDGET_DEFAULT_DAILY_USD", "1.5")
+	t.Setenv("BUDGET_DEFAULT_MONTHLY_USD", "20")
+	t.Setenv("BUDGET_WARN_PERCENT", "90")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := BudgetConfig{DailyTokens: 1000, MonthlyTokens: 25000, DailyMicroUSD: 1_500_000, MonthlyMicroUSD: 20_000_000, WarnPercent: 90}
+	if cfg.Budget != want {
+		t.Fatalf("Budget = %+v, want %+v", cfg.Budget, want)
+	}
+}
+
+func TestLoadBudgetRejectsBadValues(t *testing.T) {
+	for _, tc := range []struct{ key, val string }{
+		{"BUDGET_DEFAULT_DAILY_TOKENS", "-1"},
+		{"BUDGET_DEFAULT_MONTHLY_TOKENS", "lots"},
+		{"BUDGET_DEFAULT_DAILY_USD", "-0.5"},
+		{"BUDGET_DEFAULT_MONTHLY_USD", "NaN"},
+		{"BUDGET_WARN_PERCENT", "0"},
+		{"BUDGET_WARN_PERCENT", "101"},
+		{"BUDGET_WARN_PERCENT", "x"},
+	} {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			budgetEnv(t)
+			t.Setenv(tc.key, tc.val)
+			if _, err := Load(); err == nil {
+				t.Fatalf("%s=%s should be rejected", tc.key, tc.val)
+			}
+		})
+	}
+}
+
 func TestLoadGolemSeamDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://localhost/gc")
 	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")

@@ -336,3 +336,58 @@ func TestChatOrganizationMigration(t *testing.T) {
 		t.Fatalf("re-up must reclassify legacy rows manual: %q %v", source, err)
 	}
 }
+
+func TestAuditRequestIDMigrationUpAndDown(t *testing.T) {
+	pool, dsn := newTempTestDatabase(t)
+	ctx := context.Background()
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("initial migrate: %v", err)
+	}
+	db := openGoose(t, dsn)
+	defer db.Close()
+
+	const beforeAudit = int64(20261128100000)
+	if err := goose.DownToContext(ctx, db, "migrations", beforeAudit); err != nil {
+		t.Fatalf("down to pre-audit: %v", err)
+	}
+	var userID string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO users (email, password_hash) VALUES ('migrate-audit@test.dev', 'hash') RETURNING id`).Scan(&userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO tool_audit_logs (user_id, caller_type, tool_name) VALUES ($1, 'admin', 'rbac')`, userID); err != nil {
+		t.Fatalf("insert legacy audit: %v", err)
+	}
+
+	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
+		t.Fatalf("up audit: %v", err)
+	}
+	var requestID string
+	if err := pool.QueryRow(ctx, `SELECT request_id FROM tool_audit_logs WHERE user_id = $1`, userID).Scan(&requestID); err != nil || requestID != "" {
+		t.Fatalf("legacy row request_id = %q %v, want empty", requestID, err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	var orphans int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tool_audit_logs WHERE user_id IS NULL`).Scan(&orphans); err != nil || orphans != 1 {
+		t.Fatalf("orphaned rows = %d %v, want 1", orphans, err)
+	}
+
+	if err := goose.DownToContext(ctx, db, "migrations", beforeAudit); err != nil {
+		t.Fatalf("down audit: %v", err)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tool_audit_logs`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("rows after down = %d %v, want the actor-less row dropped", left, err)
+	}
+	var nullable string
+	if err := pool.QueryRow(ctx,
+		`SELECT is_nullable FROM information_schema.columns WHERE table_name = 'tool_audit_logs' AND column_name = 'user_id'`).Scan(&nullable); err != nil || nullable != "NO" {
+		t.Fatalf("user_id nullable after down = %q %v", nullable, err)
+	}
+	if err := goose.UpContext(ctx, db, "migrations"); err != nil {
+		t.Fatalf("re-up audit: %v", err)
+	}
+}

@@ -111,6 +111,73 @@ table "user_provider_keys" {
   }
 }
 
+table "user_budgets" {
+  schema = schema.public
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "daily_tokens" {
+    type = bigint
+    null = true
+  }
+  column "monthly_tokens" {
+    type = bigint
+    null = true
+  }
+  column "daily_micro_usd" {
+    type = bigint
+    null = true
+  }
+  column "monthly_micro_usd" {
+    type = bigint
+    null = true
+  }
+  column "suspended_at" {
+    type = timestamptz
+    null = true
+  }
+  column "suspended_reason" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "updated_by" {
+    type = uuid
+    null = true
+  }
+  column "updated_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.user_id]
+  }
+  foreign_key "user_budgets_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "user_budgets_updated_by_fkey" {
+    columns     = [column.updated_by]
+    ref_columns = [table.users.column.id]
+    on_delete   = SET_NULL
+  }
+  check "user_budgets_daily_tokens_check" {
+    expr = "daily_tokens IS NULL OR daily_tokens >= 0"
+  }
+  check "user_budgets_monthly_tokens_check" {
+    expr = "monthly_tokens IS NULL OR monthly_tokens >= 0"
+  }
+  check "user_budgets_daily_micro_usd_check" {
+    expr = "daily_micro_usd IS NULL OR daily_micro_usd >= 0"
+  }
+  check "user_budgets_monthly_micro_usd_check" {
+    expr = "monthly_micro_usd IS NULL OR monthly_micro_usd >= 0"
+  }
+}
+
 table "oauth_accounts" {
   schema = schema.public
   column "provider" {
@@ -955,7 +1022,7 @@ table "documents" {
   column "status" {
     type    = text
     null    = false
-    default = "processing"
+    default = "pending"
   }
   column "error" {
     type = text
@@ -971,8 +1038,34 @@ table "documents" {
     null    = false
     default = sql("now()")
   }
+  column "content_hash" {
+    type = text
+    null = true
+  }
+  column "attempts" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+  column "next_attempt_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  column "locked_at" {
+    type = timestamptz
+    null = true
+  }
+  column "status_changed_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
   primary_key {
     columns = [column.id]
+  }
+  check "documents_status_chk" {
+    expr = "status IN ('pending', 'processing', 'ready', 'failed')"
   }
   foreign_key "documents_user_id_fkey" {
     columns     = [column.user_id]
@@ -990,6 +1083,27 @@ table "documents" {
   index "idx_documents_project" {
     columns = [column.project_id]
   }
+  index "idx_documents_hash_scope" {
+    unique  = true
+    on {
+      column = column.user_id
+    }
+    on {
+      expr = "COALESCE(project_id, '00000000-0000-0000-0000-000000000000'::uuid)"
+    }
+    on {
+      column = column.content_hash
+    }
+    where = sql("content_hash IS NOT NULL")
+  }
+  index "idx_documents_queue" {
+    columns = [column.next_attempt_at]
+    where   = sql("status = 'pending'")
+  }
+  index "idx_documents_locked" {
+    columns = [column.locked_at]
+    where   = sql("status = 'processing'")
+  }
 }
 
 table "conversation_shares" {
@@ -1006,6 +1120,14 @@ table "conversation_shares" {
     type    = timestamptz
     null    = false
     default = sql("now()")
+  }
+  column "expires_at" {
+    type = timestamptz
+    null = true
+  }
+  column "password_hash" {
+    type = text
+    null = true
   }
   primary_key {
     columns = [column.conversation_id]
@@ -1042,6 +1164,34 @@ table "user_memories" {
     null    = false
     default = sql("now()")
   }
+  column "pinned" {
+    type    = boolean
+    null    = false
+    default = false
+  }
+  column "scope" {
+    type    = text
+    null    = false
+    default = "global"
+  }
+  column "project_id" {
+    type = uuid
+    null = true
+  }
+  column "status" {
+    type    = text
+    null    = false
+    default = "active"
+  }
+  column "source" {
+    type    = text
+    null    = false
+    default = "user"
+  }
+  column "content_key" {
+    type = text
+    null = false
+  }
   primary_key {
     columns = [column.id]
   }
@@ -1050,8 +1200,38 @@ table "user_memories" {
     ref_columns = [table.users.column.id]
     on_delete   = CASCADE
   }
+  foreign_key "user_memories_project_id_fkey" {
+    columns     = [column.project_id]
+    ref_columns = [table.projects.column.id]
+    on_delete   = CASCADE
+  }
+  check "user_memories_scope_chk" {
+    expr = "(scope = 'global' AND project_id IS NULL) OR (scope = 'project' AND project_id IS NOT NULL)"
+  }
+  check "user_memories_status_chk" {
+    expr = "status IN ('active', 'proposed')"
+  }
+  check "user_memories_source_chk" {
+    expr = "source IN ('user', 'tool', 'auto', 'import')"
+  }
   index "idx_user_memories_user" {
     columns = [column.user_id, column.created_at]
+  }
+  index "idx_user_memories_dedupe" {
+    unique = true
+    on {
+      column = column.user_id
+    }
+    on {
+      expr = "COALESCE(project_id, '00000000-0000-0000-0000-000000000000'::uuid)"
+    }
+    on {
+      column = column.content_key
+    }
+  }
+  index "idx_user_memories_project" {
+    columns = [column.project_id]
+    where   = sql("project_id IS NOT NULL")
   }
 }
 
@@ -1375,7 +1555,7 @@ table "tool_audit_logs" {
   }
   column "user_id" {
     type = uuid
-    null = false
+    null = true
   }
   column "caller_type" {
     type = text
@@ -1424,16 +1604,27 @@ table "tool_audit_logs" {
     null    = false
     default = sql("now()")
   }
+  column "request_id" {
+    type    = text
+    null    = false
+    default = ""
+  }
   primary_key {
     columns = [column.id]
   }
   foreign_key "tool_audit_logs_user_id_fkey" {
     columns     = [column.user_id]
     ref_columns = [table.users.column.id]
-    on_delete   = CASCADE
+    on_delete   = SET_NULL
   }
   index "idx_tool_audit_logs_user" {
     columns = [column.user_id, column.created_at]
+  }
+  index "idx_tool_audit_logs_created" {
+    on {
+      column = column.created_at
+      desc   = true
+    }
   }
 }
 
@@ -2011,5 +2202,71 @@ table "saved_prompts" {
       column = column.updated_at
       desc   = true
     }
+  }
+}
+
+table "provider_settings" {
+  schema = schema.public
+  column "provider" {
+    type = text
+    null = false
+  }
+  column "enabled" {
+    type    = boolean
+    null    = false
+    default = true
+  }
+  column "encrypted_key" {
+    type = jsonb
+    null = true
+  }
+  column "updated_by" {
+    type = uuid
+    null = true
+  }
+  column "updated_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.provider]
+  }
+  foreign_key "provider_settings_updated_by_fkey" {
+    columns     = [column.updated_by]
+    ref_columns = [table.users.column.id]
+    on_delete   = SET_NULL
+  }
+  check "provider_settings_provider_check" {
+    expr = "provider IN ('gemini', 'openai', 'anthropic')"
+  }
+}
+
+table "app_settings" {
+  schema = schema.public
+  column "key" {
+    type = text
+    null = false
+  }
+  column "value" {
+    type = jsonb
+    null = false
+  }
+  column "updated_by" {
+    type = uuid
+    null = true
+  }
+  column "updated_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.key]
+  }
+  foreign_key "app_settings_updated_by_fkey" {
+    columns     = [column.updated_by]
+    ref_columns = [table.users.column.id]
+    on_delete   = SET_NULL
   }
 }

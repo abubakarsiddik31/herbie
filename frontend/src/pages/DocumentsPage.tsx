@@ -5,6 +5,7 @@ import {
   FileText,
   FileUp,
   Loader2,
+  RotateCw,
   Sidebar,
   Trash2,
 } from "lucide-react";
@@ -33,6 +34,7 @@ function formatBytes(n: number): string {
 }
 
 const STATUS_STYLES: Record<DocumentRec["status"], string> = {
+  pending: "border-sky-600/25 bg-sky-600/10 text-sky-700 dark:text-sky-400",
   processing: "border-amber-600/25 bg-amber-600/10 text-amber-700 dark:text-amber-400",
   ready: "border-emerald-600/25 bg-emerald-600/10 text-emerald-700 dark:text-emerald-400",
   failed: "border-rose-600/25 bg-rose-600/10 text-rose-700 dark:text-rose-400",
@@ -41,7 +43,7 @@ const STATUS_STYLES: Record<DocumentRec["status"], string> = {
 export function DocumentsPage() {
   const { toggleSidebar, setMobileOpen } = useSidebar();
   const { data: docs, isLoading, isError, error, refetch, isFetching } = useDocuments();
-  const { upload, remove, progress, accepting } = useDocumentActions();
+  const { upload, remove, retry, progress, accepting } = useDocumentActions();
   const [dragging, setDragging] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<DocumentRec | null>(null);
   const [viewingDoc, setViewingDoc] = useState<DocumentRec | null>(null);
@@ -185,9 +187,20 @@ export function DocumentsPage() {
                   )}
                 </div>
                 <Badge variant="outline" className={cn("gap-1", STATUS_STYLES[d.status])}>
-                  {d.status === "processing" && <Loader2 className="size-3 animate-spin" />}
+                  {(d.status === "processing" || d.status === "pending") && <Loader2 className="size-3 animate-spin" />}
                   {d.status}
                 </Badge>
+                {d.status === "failed" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Retry ${d.filename}`}
+                    disabled={retry.isPending}
+                    onClick={() => retry.mutate(d.id)}
+                  >
+                    <RotateCw className="size-3.5" /> Retry
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="icon-sm"

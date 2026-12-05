@@ -60,7 +60,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { invalidateBudget } from "@/features/usage/useBudget";
 import { ParsedFileViewerDialog } from "@/features/documents/ParsedFileViewerDialog";
+import { SourcePreviewDialog } from "@/features/documents/SourcePreviewDialog";
 import { useChatApps, extractAppConnectProviders, type ChatApp } from "@/features/chat/useChatApps";
 import { MentionMenu, MentionAppIcon } from "@/features/chat/MentionMenu";
 import { AppConnectCard } from "@/features/chat/AppConnectCard";
@@ -85,7 +87,7 @@ import { CommandPalette } from "@/features/chat/CommandPalette";
 import { PromptLibraryDialog } from "@/features/chat/PromptLibraryDialog";
 import { extractCitationsFromContent } from "@/features/chat/citations";
 import { ConversationSettingsDialog } from "@/features/chat/ConversationSettingsDialog";
-import { conversationFilename, downloadMarkdown, toMarkdown } from "@/features/chat/exportMarkdown";
+import { conversationFilename, downloadMarkdown, printConversation, toJSON, toMarkdown } from "@/features/chat/exportMarkdown";
 import { ShareDialog } from "@/features/chat/ShareDialog";
 import { SummaryDialog } from "@/features/chat/SummaryDialog";
 import { CompareDialog } from "@/features/chat/CompareDialog";
@@ -209,6 +211,8 @@ export function ChatPage() {
   const [viewingFile, setViewingFile] = useState<{
     title: string;
     documentId?: string | null;
+    /** Cited page: opens the page preview instead of the whole document. */
+    page?: number;
     content?: string | null;
     sizeBytes?: number;
     status?: string;
@@ -367,6 +371,7 @@ export function ChatPage() {
   }, [selectedId]);
 
   const { messages, setMessages, status, send, retrySend, canRetry, edit, regenerate, continueRun, resolve, stop, reset, trace, pending, contextStatus, setContextStatus } = useChat(() => {
+    void invalidateBudget(queryClient);
     void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     const id = selectedIdRef.current;
     if (id !== null) void queryClient.invalidateQueries({ queryKey: ["conversation", id] });
@@ -702,6 +707,21 @@ export function ChatPage() {
     if (!activeConversation || messages.length === 0) return;
     downloadMarkdown(conversationFilename(activeConversation.title), toMarkdown(activeConversation, messages));
     toast.success("Conversation exported");
+  }
+
+  function exportConversationJson() {
+    if (!activeConversation || messages.length === 0) return;
+    downloadMarkdown(
+      conversationFilename(activeConversation.title, new Date(), "json"),
+      toJSON(activeConversation, messages),
+      "application/json",
+    );
+    toast.success("Conversation exported");
+  }
+
+  function exportConversationPdf() {
+    if (!activeConversation || messages.length === 0) return;
+    printConversation(activeConversation, messages);
   }
 
   function modelLabel(modelID: string): string {
@@ -1138,7 +1158,7 @@ export function ChatPage() {
                               </>
                             );
                           })()}
-                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100 transition-opacity">
                             {!isBotConversation && m.branch && (
                               <BranchSwitcher
                                 branch={m.branch}
@@ -1218,7 +1238,7 @@ export function ChatPage() {
                                             if (url) {
                                               window.open(url, "_blank", "noopener,noreferrer");
                                             } else if (s.documentId) {
-                                              setViewingFile({ title: s.title, documentId: s.documentId });
+                                              setViewingFile({ title: s.title, documentId: s.documentId, page: s.page > 0 ? s.page : undefined });
                                             }
                                           }
                                         },
@@ -1730,6 +1750,8 @@ export function ChatPage() {
         activeConversation={activeConversation}
         onNewChat={startNewChat}
         onExport={exportConversation}
+        onExportJson={exportConversationJson}
+        onExportPdf={exportConversationPdf}
         onShare={() => activeConversation && setSharing(activeConversation)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -1740,8 +1762,20 @@ export function ChatPage() {
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
 
       {/* Parsed File Viewer Dialog */}
+      {viewingFile?.documentId && viewingFile.page ? (
+        <SourcePreviewDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setViewingFile(null);
+          }}
+          title={viewingFile.title}
+          documentId={viewingFile.documentId}
+          page={viewingFile.page}
+          onOpenDocument={() => setViewingFile({ title: viewingFile.title, documentId: viewingFile.documentId })}
+        />
+      ) : null}
       <ParsedFileViewerDialog
-        open={Boolean(viewingFile)}
+        open={Boolean(viewingFile) && !viewingFile?.page}
         onOpenChange={(open) => {
           if (!open) setViewingFile(null);
         }}

@@ -1,12 +1,18 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -18,12 +24,14 @@ import (
 // DocStore is the documents-table slice the handlers need; *storage.Documents
 // satisfies it.
 type DocStore interface {
-	Create(ctx context.Context, d storage.Document) (storage.Document, error)
+	CreateChecked(ctx context.Context, d storage.Document, q storage.DocQuota) (storage.Document, error)
+	Retry(ctx context.Context, id, userID string) (storage.Document, error)
+	ListLibrary(ctx context.Context, userID string) ([]storage.Document, error)
+	ReadyIDsLibrary(ctx context.Context, userID string) ([]string, error)
 	Get(ctx context.Context, id, userID string) (storage.Document, error)
 	List(ctx context.Context, userID string) ([]storage.Document, error)
 	ListByProject(ctx context.Context, projectID, userID string) ([]storage.Document, error)
 	ReadyIDsByProject(ctx context.Context, projectID, userID string) ([]string, error)
-	SetStatus(ctx context.Context, id, userID, status, errMsg string, chunkCount int) error
 	Delete(ctx context.Context, id, userID string) error
 }
 
@@ -63,6 +71,8 @@ var allowedUploadTypes = map[string]string{
 
 type documentJSON struct {
 	ID         string `json:"id"`
+	ProjectID  string `json:"projectId,omitempty"`
+	Attempts   int    `json:"attempts"`
 	Filename   string `json:"filename"`
 	Mime       string `json:"mime"`
 	SizeBytes  int64  `json:"sizeBytes"`
@@ -73,7 +83,12 @@ type documentJSON struct {
 }
 
 func documentToJSON(d storage.Document) documentJSON {
+	pid := ""
+	if d.ProjectID != nil {
+		pid = *d.ProjectID
+	}
 	return documentJSON{
+		ProjectID: pid, Attempts: d.Attempts,
 		ID: d.ID, Filename: d.Filename, Mime: d.Mime, SizeBytes: d.SizeBytes,
 		Status: d.Status, Error: d.Error, ChunkCount: d.ChunkCount, CreatedAt: d.CreatedAt.UTC().Format(timeRFC3339),
 	}
@@ -125,46 +140,106 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The id is generated here so the object key can carry it; Ingest
-	// derives the identical key from the same inputs.
 	docID := uuid.NewString()
 	objectKey := rag.DocumentObjectKey(userID, docID, header.Filename)
-	doc, err := s.deps.Docs.Create(r.Context(), storage.Document{
+	s.queueUpload(w, r, storage.Document{
 		ID: docID, UserID: userID, ObjectKey: objectKey,
-		Filename: header.Filename, Mime: mime, SizeBytes: int64(len(content)),
-	})
-	if err != nil {
+		Filename: header.Filename, Mime: mime,
+	}, content)
+}
+
+// queueUpload is the shared tail of the library and project uploads: dedupe
+// and quota check in one transaction, the original into the object store,
+// then a pending row for the queue worker. The client gets 202 and polls the
+// status; nothing slow runs in the request.
+func (s *Server) queueUpload(w http.ResponseWriter, r *http.Request, doc storage.Document, content []byte) {
+	if s.deps.Objects == nil {
+		writeError(w, http.StatusServiceUnavailable, "rag_disabled", "object storage is not configured")
+		return
+	}
+	sum := sha256.Sum256(content)
+	doc.ContentHash = hex.EncodeToString(sum[:])
+	doc.SizeBytes = int64(len(content))
+	doc.Status = storage.DocPending
+	rc := s.deps.Cfg.RAG
+	created, err := s.deps.Docs.CreateChecked(r.Context(), doc, storage.DocQuota{MaxCount: rc.MaxDocsPerUser, MaxBytes: rc.MaxDocBytesPerUser})
+	var dup *storage.DuplicateDocumentError
+	var quota *storage.QuotaExceededError
+	switch {
+	case errors.As(err, &dup):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":    map[string]any{"code": "duplicate_document", "message": "this file is already uploaded as " + dup.Existing.Filename},
+			"existing": documentToJSON(dup.Existing),
+		})
+		return
+	case errors.Is(err, storage.ErrDuplicate):
+		writeError(w, http.StatusConflict, "duplicate_document", "this file is already uploaded")
+		return
+	case errors.As(err, &quota):
+		writeError(w, http.StatusForbidden, "quota_exceeded", fmt.Sprintf(
+			"document quota reached (%d of %s files, %s of %s used)", quota.Usage.Count, limitStr(int64(quota.Quota.MaxCount)),
+			bytesStr(quota.Usage.Bytes), limitBytesStr(quota.Quota.MaxBytes)))
+		return
+	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal", "could not store document")
 		return
 	}
-	// Row created (status=processing), now run the pipeline; a failure
-	// marks the row failed and keeps object and row so the upload is
-	// diagnosable and re-ingestion stays possible.
-	chunks, embedUsage, ingestErr := s.deps.RAG.IngestWithKey(r.Context(), objectKey, userID, docID, header.Filename, mime, content, mime)
-	if ingestErr == nil && embedUsage.InputTokens > 0 {
-		model := s.deps.Cfg.RAG.EmbeddingModel
-		docIDRef := docID
-		_ = s.deps.Usage.Add(r.Context(), storage.UsageEvent{
-			UserID: userID, Kind: "embedding", Model: model,
-			DocumentID:  &docIDRef,
-			InputTokens: embedUsage.InputTokens,
-			Estimated:   embedUsage.Estimated,
-			CostMicros:  s.deps.Rates.RatesFor(model).ChatCostMicros(embedUsage.InputTokens, 0),
-		})
-	}
-	if ingestErr != nil {
-		s.deps.Log.Error("ingest failed", "document", docID, "err", ingestErr)
-		_ = s.deps.Docs.SetStatus(r.Context(), docID, userID, "failed", ingestErr.Error(), 0)
-		doc, _ = s.deps.Docs.Get(r.Context(), docID, userID)
-		writeJSON(w, http.StatusOK, documentToJSON(doc))
+	// Row first, original second: if the put fails the row is dropped so no
+	// pending document points at nothing. A crash in between leaves a row the
+	// worker fails permanently ("original is missing") and the user can delete.
+	if err := s.deps.Objects.Put(r.Context(), doc.ObjectKey, doc.Mime, bytes.NewReader(content), int64(len(content))); err != nil {
+		s.deps.Log.Error("store original failed", "document", doc.ID, "err", err)
+		_ = s.deps.Docs.Delete(context.WithoutCancel(r.Context()), doc.ID, doc.UserID)
+		writeError(w, http.StatusInternalServerError, "internal", "could not store document")
 		return
 	}
-	if err := s.deps.Docs.SetStatus(r.Context(), docID, userID, "ready", "", chunks); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "could not finalize document")
+	if s.deps.IngestWake != nil {
+		s.deps.IngestWake()
+	}
+	writeJSON(w, http.StatusAccepted, documentToJSON(created))
+}
+
+func limitStr(n int64) string {
+	if n <= 0 {
+		return "unlimited"
+	}
+	return strconv.FormatInt(n, 10)
+}
+
+func limitBytesStr(n int64) string {
+	if n <= 0 {
+		return "unlimited"
+	}
+	return bytesStr(n)
+}
+
+func bytesStr(n int64) string { return strconv.FormatInt(n>>20, 10) + " MB" }
+
+// handleRetryDocument requeues a failed document with a fresh attempt budget.
+func (s *Server) handleRetryDocument(w http.ResponseWriter, r *http.Request) {
+	if s.ragDisabled() {
+		writeError(w, http.StatusServiceUnavailable, "rag_disabled", "documents require RAG_ENABLED=true and the rag compose profile")
 		return
 	}
-	doc, _ = s.deps.Docs.Get(r.Context(), docID, userID)
-	writeJSON(w, http.StatusCreated, documentToJSON(doc))
+	userID, ok := userIDFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
+		return
+	}
+	doc, err := s.deps.Docs.Retry(r.Context(), r.PathValue("id"), userID)
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "no such document")
+	case errors.Is(err, storage.ErrNotRetryable):
+		writeError(w, http.StatusConflict, "not_retryable", "only failed documents can be retried")
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal", "could not retry document")
+	default:
+		if s.deps.IngestWake != nil {
+			s.deps.IngestWake()
+		}
+		writeJSON(w, http.StatusAccepted, documentToJSON(doc))
+	}
 }
 
 func (s *Server) handleListDocuments(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +252,9 @@ func (s *Server) handleListDocuments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
 		return
 	}
-	docs, err := s.deps.Docs.List(r.Context(), userID)
+	// The library lists only documents outside projects; project files
+	// live under /api/projects/{id}/files.
+	docs, err := s.deps.Docs.ListLibrary(r.Context(), userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not list documents")
 		return
@@ -303,6 +380,75 @@ func (s *Server) handleGetDocumentContent(w http.ResponseWriter, r *http.Request
 		"chunkCount": doc.ChunkCount,
 		"createdAt":  doc.CreatedAt.UTC().Format(timeRFC3339),
 		"text":       text,
+	})
+}
+
+// handleGetDocumentPage serves the text of one page of a paged document so a
+// citation can show what it points at. It reads the per-page cache written at
+// ingest (which holds OCR'd text); documents ingested before that cache existed
+// fall back to re-reading the text layer of the original.
+func (s *Server) handleGetDocumentPage(w http.ResponseWriter, r *http.Request) {
+	if s.ragDisabled() {
+		writeError(w, http.StatusServiceUnavailable, "rag_disabled", "documents require RAG_ENABLED=true and the rag compose profile")
+		return
+	}
+	userID, ok := userIDFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
+		return
+	}
+	n, err := strconv.Atoi(r.PathValue("page"))
+	if err != nil || n < 1 {
+		writeError(w, http.StatusBadRequest, "bad_request", "page must be a positive integer")
+		return
+	}
+	doc, err := s.deps.Docs.Get(r.Context(), r.PathValue("id"), userID)
+	if errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "document not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "could not load document")
+		return
+	}
+	if s.deps.Objects == nil || doc.ObjectKey == "" {
+		writeError(w, http.StatusNotFound, "not_found", "page not found")
+		return
+	}
+
+	var pages []rag.PageText
+	if obj, err := s.deps.Objects.Get(r.Context(), rag.PagesObjectKey(doc.ObjectKey)); err == nil && obj != nil {
+		b, readErr := io.ReadAll(obj)
+		_ = obj.Close()
+		if readErr == nil {
+			_ = json.Unmarshal(b, &pages)
+		}
+	}
+	if len(pages) == 0 {
+		if obj, err := s.deps.Objects.Get(r.Context(), doc.ObjectKey); err == nil && obj != nil {
+			secs, _, exErr := rag.ExtractSectionsOCR(doc.Mime, doc.Filename, obj, nil)
+			_ = obj.Close()
+			if exErr == nil {
+				pages = rag.BuildPages(secs)
+			}
+		}
+	}
+	page, found := rag.FindPage(pages, n)
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", "page not found")
+		return
+	}
+	pageCount := 0
+	for _, p := range pages {
+		pageCount = max(pageCount, p.Page)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"documentId": doc.ID,
+		"filename":   doc.Filename,
+		"page":       page.Page,
+		"pageCount":  pageCount,
+		"text":       page.Text,
+		"ocr":        page.OCR,
 	})
 }
 
