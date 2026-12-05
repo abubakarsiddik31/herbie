@@ -10,7 +10,13 @@ const state = vi.hoisted(() => ({
     { path: "notes/report.md", sizeBytes: 2048, updatedAt: "2026-10-24T12:00:00Z" },
   ],
   memories: [
-    { id: "m1", content: "Prefers metric units", createdAt: "2026-10-24T10:00:00Z" },
+    {
+      id: "m1",
+      content: "Prefers metric units",
+      createdAt: "2026-10-24T10:00:00Z",
+      updatedAt: "2026-10-24T10:00:00Z",
+      bytes: 20,
+    },
   ],
   deleteMock: vi.fn(),
 }));
@@ -46,7 +52,13 @@ vi.mock("../features/bots/useBots", () => ({
   useDeleteRoutine: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
   useRunRoutineNow: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
   useBotFiles: () => ({ data: { files: state.files }, isLoading: false }),
-  useBotMemories: () => ({ data: { memories: state.memories }, isLoading: false }),
+  useBotMemories: () => ({
+    data: { memories: state.memories, usedBytes: 20, capBytes: 4096 },
+    isLoading: false,
+  }),
+  useCreateBotMemory: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
+  useUpdateBotMemory: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
+  useDownloadBotMemory: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
   useDeleteBotMemory: () => ({ isPending: false, mutate: state.deleteMock, mutateAsync: vi.fn() }),
   useEnqueueTask: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
   useCancelRun: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
@@ -98,7 +110,7 @@ describe("BotPage workspace", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Prefers metric units")).toBeInTheDocument();
     expect(
-      screen.getByText("Learned via the remember tool — injected into every run.")
+      screen.getByText(/Private notes this bot keeps, one fact per note/)
     ).toBeInTheDocument();
   });
 

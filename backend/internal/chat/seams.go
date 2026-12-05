@@ -14,7 +14,7 @@ import (
 // built-ins the prompt guidance refers to by name.
 var coreToolNames = map[string]bool{
 	SearchToolName: true, ListDocumentsToolName: true, ReadDocumentToolName: true,
-	WebSearchToolName: true, RememberToolName: true, SaveSkillToolName: true,
+	WebSearchToolName: true, RememberToolName: true, ForgetToolName: true, SaveSkillToolName: true,
 	AddWorkItemToolName: true, CompleteWorkItemToolName: true, RemoveWorkItemToolName: true, SetFollowupToolName: true, DeepResearchToolName: true, ResearchStatusToolName: true,
 	WriteFileToolName: true, ReadFileToolName: true, ListFilesToolName: true, DeleteFileToolName: true,
 	GenerateImageToolName: true, EditImageToolName: true, ViewImageToolName: true,

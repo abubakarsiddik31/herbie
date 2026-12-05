@@ -28,8 +28,12 @@ type BotStore interface {
 // BotMemoryStore is the per-bot compounding-memory surface; *storage.
 // BotMemories satisfies it.
 type BotMemoryStore interface {
-	Add(ctx context.Context, m storage.BotMemory) (storage.BotMemory, error)
+	// Save writes one note under the bot's cap: rewrite (ReplaceID), refresh
+	// an identical note, or add; optionally evicting the oldest to fit.
+	Save(ctx context.Context, m storage.BotMemory, opts storage.BotMemorySaveOpts) (storage.BotMemorySaveResult, error)
 	ListRecent(ctx context.Context, userID, botID string, limit int) ([]storage.BotMemory, error)
+	// List returns every note, most recently written first.
+	List(ctx context.Context, userID, botID string) ([]storage.BotMemory, error)
 	Delete(ctx context.Context, userID, botID, id string) error
 }
 
@@ -117,8 +121,6 @@ func (s *Server) botFor(ctx context.Context, userID string, botID *string) *stor
 	return &bot
 }
 
-const botMemoriesListLimit = 50
-
 const (
 	maxBotNameChars         = 64
 	maxBotEmojiRunes        = 8
@@ -178,10 +180,15 @@ type botMemoryDTO struct {
 	ID        string `json:"id"`
 	Content   string `json:"content"`
 	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
+	Bytes     int    `json:"bytes"`
 }
 
 func toBotMemoryDTO(m storage.BotMemory) botMemoryDTO {
-	return botMemoryDTO{ID: m.ID, Content: m.Content, CreatedAt: m.CreatedAt.UTC().Format(timeRFC3339)}
+	return botMemoryDTO{
+		ID: m.ID, Content: m.Content, Bytes: len(m.Content),
+		CreatedAt: m.CreatedAt.UTC().Format(timeRFC3339), UpdatedAt: m.UpdatedAt.UTC().Format(timeRFC3339),
+	}
 }
 
 // validateBotModel reuses the conversation-settings model rule: a non-empty
@@ -527,27 +534,15 @@ func (s *Server) handleListBotFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
-// handleListBotMemories returns the bot's compounding memories (newest
-// first, capped at 50) — the canonical list endpoint.
+// handleListBotMemories returns the bot's private notes (most recently
+// written first) with their size against the cap — the canonical list endpoint.
 func (s *Server) handleListBotMemories(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFrom(r.Context())
 	bot, ok := s.botOr404(w, r, userID)
 	if !ok {
 		return
 	}
-	mems := []botMemoryDTO{}
-	if s.deps.BotMemories != nil {
-		rows, err := s.deps.BotMemories.ListRecent(r.Context(), userID, bot.ID, botMemoriesListLimit)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "could not list memories")
-			return
-		}
-		mems = make([]botMemoryDTO, len(rows))
-		for i, m := range rows {
-			mems[i] = toBotMemoryDTO(m)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"memories": mems})
+	s.writeBotMemoryList(w, r, userID, bot.ID)
 }
 
 // handleDeleteBotMemory removes one bot memory; 404 on unknown bot or memory.
