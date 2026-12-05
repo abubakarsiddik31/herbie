@@ -338,7 +338,10 @@ export interface PendingCall {
   reason: string;
 }
 
-/** A cron-scheduled prompt the bot runs on its own; times are ISO strings. */
+/** How a routine is started: on a cron schedule or by an inbound webhook. */
+export type RoutineTriggerType = "cron" | "webhook";
+
+/** A prompt the bot runs on its own (cron or inbound webhook); times are ISO strings. */
 export interface BotRoutine {
   id: string;
   botId: string;
@@ -351,6 +354,9 @@ export interface BotRoutine {
   enabled: boolean;
   lastRunAt: string | null;
   nextRunAt: string | null;
+  triggerType: RoutineTriggerType;
+  /** Secret inbound path ("/api/routine-webhooks/<token>") for webhook routines, "" for cron. */
+  webhookPath: string;
   createdAt: string;
   updatedAt: string;
 }

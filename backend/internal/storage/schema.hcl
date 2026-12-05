@@ -2200,6 +2200,16 @@ table "bot_routines" {
     type = timestamptz
     null = true
   }
+  column "trigger_type" {
+    type    = text
+    null    = false
+    default = "cron"
+  }
+  column "webhook_secret" {
+    type    = text
+    null    = false
+    default = ""
+  }
   column "created_at" {
     type    = timestamptz
     null    = false
@@ -2212,6 +2222,9 @@ table "bot_routines" {
   }
   primary_key {
     columns = [column.id]
+  }
+  check "bot_routines_trigger_type_check" {
+    expr = "trigger_type IN ('cron', 'webhook')"
   }
   foreign_key "bot_routines_bot_id_fkey" {
     columns     = [column.bot_id]

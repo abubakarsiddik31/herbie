@@ -19,6 +19,9 @@ import (
 type BotRoutineStore interface {
 	Create(ctx context.Context, routine storage.BotRoutine) (storage.BotRoutine, error)
 	Get(ctx context.Context, userID, id string) (storage.BotRoutine, error)
+	// GetByID is owner-unscoped: only the public webhook endpoint uses it,
+	// after authenticating the request by the routine's secret.
+	GetByID(ctx context.Context, id string) (storage.BotRoutine, error)
 	ListByBot(ctx context.Context, userID, botID string) ([]storage.BotRoutine, error)
 	ListEnabled(ctx context.Context) ([]storage.BotRoutine, error)
 	Update(ctx context.Context, userID, id string, p storage.BotRoutinePatch) (storage.BotRoutine, error)
@@ -70,13 +73,22 @@ type botRoutineDTO struct {
 	Enabled   bool    `json:"enabled"`
 	LastRunAt *string `json:"lastRunAt"`
 	NextRunAt *string `json:"nextRunAt"`
-	CreatedAt string  `json:"createdAt"`
-	UpdatedAt string  `json:"updatedAt"`
+	// TriggerType is "cron" or "webhook". WebhookPath is the secret inbound
+	// path ("" for cron routines); it carries the routine's token, so it is
+	// returned only to the owner through the authenticated routine API.
+	TriggerType string `json:"triggerType"`
+	WebhookPath string `json:"webhookPath"`
+	CreatedAt   string `json:"createdAt"`
+	UpdatedAt   string `json:"updatedAt"`
 }
 
 func toBotRoutineDTO(r storage.BotRoutine) botRoutineDTO {
 	var next *string
-	if sched, err := parseRoutineSchedule(r.Schedule, r.Timezone); err == nil {
+	trigger := r.TriggerType
+	if trigger == "" {
+		trigger = storage.TriggerCron
+	}
+	if sched, err := parseRoutineSchedule(r.Schedule, r.Timezone); err == nil && trigger == storage.TriggerCron {
 		last := r.CreatedAt
 		if r.LastRunAt != nil {
 			last = *r.LastRunAt
@@ -89,7 +101,7 @@ func toBotRoutineDTO(r storage.BotRoutine) botRoutineDTO {
 	return botRoutineDTO{
 		ID: r.ID, BotID: r.BotID, Name: r.Name, Schedule: r.Schedule, Timezone: r.Timezone,
 		Prompt: r.Prompt, Enabled: r.Enabled, LastRunAt: formatTimePtr(r.LastRunAt),
-		NextRunAt: next,
+		NextRunAt: next, TriggerType: trigger, WebhookPath: routineWebhookPath(r),
 		CreatedAt: r.CreatedAt.UTC().Format(timeRFC3339), UpdatedAt: r.UpdatedAt.UTC().Format(timeRFC3339),
 	}
 }
@@ -141,6 +153,9 @@ func (r *botRunner) fireDueRoutines(ctx context.Context) {
 		return
 	}
 	for _, routine := range routines {
+		if routine.TriggerType == storage.TriggerWebhook {
+			continue // event-triggered; never fires on a clock
+		}
 		sched, err := parseRoutineSchedule(routine.Schedule, routine.Timezone)
 		if err != nil {
 			s.deps.Log.Error("routine schedule", "err", err, "routine_id", routine.ID)
@@ -253,6 +268,17 @@ func validateRoutineName(name string) (string, error) {
 	return name, nil
 }
 
+// validateTriggerType accepts "cron" (also the empty default) or "webhook".
+func validateTriggerType(t string) (string, error) {
+	switch strings.TrimSpace(t) {
+	case "", storage.TriggerCron:
+		return storage.TriggerCron, nil
+	case storage.TriggerWebhook:
+		return storage.TriggerWebhook, nil
+	}
+	return "", errors.New(`triggerType must be "cron" or "webhook"`)
+}
+
 // validateRoutinePrompt applies the shared prompt rule (1..8000 runes after
 // trim), the same budget as a manual bot task.
 func validateRoutinePrompt(prompt string) (string, error) {
@@ -289,13 +315,19 @@ func (s *Server) handleCreateRoutine(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, _ := userIDFrom(r.Context())
 	var req struct {
-		Name     string `json:"name"`
-		Schedule string `json:"schedule"`
-		Timezone string `json:"timezone"`
-		Prompt   string `json:"prompt"`
+		Name        string `json:"name"`
+		Schedule    string `json:"schedule"`
+		Timezone    string `json:"timezone"`
+		Prompt      string `json:"prompt"`
+		TriggerType string `json:"triggerType"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid body")
+		return
+	}
+	triggerType, err := validateTriggerType(req.TriggerType)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_trigger", err.Error())
 		return
 	}
 	name, err := validateRoutineName(req.Name)
@@ -308,7 +340,15 @@ func (s *Server) handleCreateRoutine(w http.ResponseWriter, r *http.Request) {
 		timezone = "UTC"
 	}
 	schedule := strings.TrimSpace(req.Schedule)
-	if _, err := parseRoutineSchedule(schedule, timezone); err != nil {
+	webhookSecret := ""
+	if triggerType == storage.TriggerWebhook {
+		// Event-triggered: no schedule, a fresh inbound secret instead.
+		schedule = ""
+		if webhookSecret, err = newWebhookSecret(); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "could not generate webhook secret")
+			return
+		}
+	} else if _, err := parseRoutineSchedule(schedule, timezone); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
 		return
 	}
@@ -347,6 +387,7 @@ func (s *Server) handleCreateRoutine(w http.ResponseWriter, r *http.Request) {
 	routine, err := s.deps.BotRoutines.Create(r.Context(), storage.BotRoutine{
 		BotID: botID, UserID: userID, Name: name,
 		Schedule: schedule, Timezone: timezone, Prompt: prompt,
+		TriggerType: triggerType, WebhookSecret: webhookSecret,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not create routine")
@@ -371,6 +412,8 @@ func (s *Server) handleUpdateRoutine(w http.ResponseWriter, r *http.Request) {
 		Timezone *string `json:"timezone"`
 		Prompt   *string `json:"prompt"`
 		Enabled  *bool   `json:"enabled"`
+		// TriggerType switches between "cron" and "webhook".
+		TriggerType *string `json:"triggerType"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid body")
@@ -394,7 +437,38 @@ func (s *Server) handleUpdateRoutine(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.Name = &name
 	}
-	if req.Schedule != nil || req.Timezone != nil {
+	trigger := routine.TriggerType
+	if trigger == "" {
+		trigger = storage.TriggerCron
+	}
+	if req.TriggerType != nil {
+		t, err := validateTriggerType(*req.TriggerType)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_trigger", err.Error())
+			return
+		}
+		trigger = t
+		patch.TriggerType = &t
+	}
+	switch {
+	case trigger == storage.TriggerWebhook:
+		// A webhook routine keeps no schedule and needs a secret: mint one
+		// when switching over, keep the existing one otherwise.
+		if routine.WebhookSecret == "" {
+			secret, err := newWebhookSecret()
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "could not generate webhook secret")
+				return
+			}
+			patch.WebhookSecret = &secret
+		}
+		if routine.TriggerType != storage.TriggerWebhook {
+			empty := ""
+			patch.Schedule = &empty
+		}
+	case req.Schedule != nil || req.Timezone != nil || routine.TriggerType == storage.TriggerWebhook:
+		// Cron: the effective pair must parse — including when a webhook
+		// routine is switched back to cron without supplying a schedule.
 		schedule := strings.TrimSpace(routine.Schedule)
 		if req.Schedule != nil {
 			schedule = strings.TrimSpace(*req.Schedule)
@@ -412,6 +486,10 @@ func (s *Server) handleUpdateRoutine(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.Schedule = &schedule
 		patch.Timezone = &timezone
+		if routine.TriggerType == storage.TriggerWebhook {
+			cleared := "" // leaving webhook mode retires the old URL
+			patch.WebhookSecret = &cleared
+		}
 	}
 	if req.Prompt != nil {
 		prompt, err := validateRoutinePrompt(*req.Prompt)

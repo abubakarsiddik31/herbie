@@ -23,7 +23,17 @@ type BotRoutine struct {
 	LastRunAt *time.Time
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// TriggerType is "cron" (fires on Schedule) or "webhook" (fires when the
+	// secret inbound URL is POSTed to; Schedule is empty). WebhookSecret is
+	// the per-routine secret half of that URL — empty for cron routines.
+	TriggerType   string
+	WebhookSecret string
 }
+
+const (
+	TriggerCron    = "cron"
+	TriggerWebhook = "webhook"
+)
 
 // BotRoutinePatch carries optional routine changes. Pointer fields left nil
 // are left unchanged (BotPatch semantics).
@@ -33,6 +43,10 @@ type BotRoutinePatch struct {
 	Timezone *string
 	Prompt   *string
 	Enabled  *bool
+	// TriggerType switches the trigger; WebhookSecret (re)sets the inbound
+	// secret. The caller supplies the secret — the store never invents one.
+	TriggerType   *string
+	WebhookSecret *string
 }
 
 type BotRoutines struct{ pool *pgxpool.Pool }
@@ -41,11 +55,12 @@ func NewBotRoutines(pool *pgxpool.Pool) *BotRoutines { return &BotRoutines{pool:
 
 // last_run_at is nullable and scans straight into the *time.Time field, so —
 // unlike bot_runs' error column — no COALESCE is needed here.
-const botRoutineColumns = `id, bot_id, user_id, name, schedule, timezone, prompt, enabled, last_run_at, created_at, updated_at`
+const botRoutineColumns = `id, bot_id, user_id, name, schedule, timezone, prompt, enabled, last_run_at, created_at, updated_at, trigger_type, webhook_secret`
 
 func scanBotRoutine(row interface{ Scan(...any) error }, routine *BotRoutine) error {
 	return row.Scan(&routine.ID, &routine.BotID, &routine.UserID, &routine.Name, &routine.Schedule,
-		&routine.Timezone, &routine.Prompt, &routine.Enabled, &routine.LastRunAt, &routine.CreatedAt, &routine.UpdatedAt)
+		&routine.Timezone, &routine.Prompt, &routine.Enabled, &routine.LastRunAt, &routine.CreatedAt, &routine.UpdatedAt,
+		&routine.TriggerType, &routine.WebhookSecret)
 }
 
 func (r *BotRoutines) Create(ctx context.Context, routine BotRoutine) (BotRoutine, error) {
@@ -56,12 +71,31 @@ func (r *BotRoutines) Create(ctx context.Context, routine BotRoutine) (BotRoutin
 		routine.Timezone = "UTC"
 	}
 	routine.Enabled = true
+	if routine.TriggerType == "" {
+		routine.TriggerType = TriggerCron
+	}
 	row := r.pool.QueryRow(ctx, `
-		INSERT INTO bot_routines (bot_id, user_id, name, schedule, timezone, prompt, enabled)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		INSERT INTO bot_routines (bot_id, user_id, name, schedule, timezone, prompt, enabled, trigger_type, webhook_secret)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		RETURNING `+botRoutineColumns,
-		routine.BotID, routine.UserID, routine.Name, routine.Schedule, routine.Timezone, routine.Prompt, routine.Enabled)
+		routine.BotID, routine.UserID, routine.Name, routine.Schedule, routine.Timezone, routine.Prompt, routine.Enabled,
+		routine.TriggerType, routine.WebhookSecret)
 	if err := scanBotRoutine(row, &routine); err != nil {
+		return BotRoutine{}, err
+	}
+	return routine, nil
+}
+
+// GetByID loads a routine without an owner filter. It exists for the public
+// inbound-webhook endpoint, which authenticates by the routine's secret
+// rather than a session; every other caller must use the owner-scoped Get.
+func (r *BotRoutines) GetByID(ctx context.Context, id string) (BotRoutine, error) {
+	var routine BotRoutine
+	if err := scanBotRoutine(r.pool.QueryRow(ctx,
+		`SELECT `+botRoutineColumns+` FROM bot_routines WHERE id=$1`, id), &routine); err != nil {
+		if errors.Is(err, pgxErrNoRows) {
+			return BotRoutine{}, ErrNotFound
+		}
 		return BotRoutine{}, err
 	}
 	return routine, nil
@@ -140,11 +174,19 @@ func (r *BotRoutines) Update(ctx context.Context, userID, id string, p BotRoutin
 	if p.Enabled != nil {
 		routine.Enabled = *p.Enabled
 	}
+	if p.TriggerType != nil {
+		routine.TriggerType = *p.TriggerType
+	}
+	if p.WebhookSecret != nil {
+		routine.WebhookSecret = *p.WebhookSecret
+	}
 	row := r.pool.QueryRow(ctx, `
-		UPDATE bot_routines SET name=$3, schedule=$4, timezone=$5, prompt=$6, enabled=$7, updated_at=now()
+		UPDATE bot_routines SET name=$3, schedule=$4, timezone=$5, prompt=$6, enabled=$7,
+			trigger_type=$8, webhook_secret=$9, updated_at=now()
 		WHERE id=$1 AND user_id=$2
 		RETURNING `+botRoutineColumns,
-		id, userID, routine.Name, routine.Schedule, routine.Timezone, routine.Prompt, routine.Enabled)
+		id, userID, routine.Name, routine.Schedule, routine.Timezone, routine.Prompt, routine.Enabled,
+		routine.TriggerType, routine.WebhookSecret)
 	if err := scanBotRoutine(row, &routine); err != nil {
 		if errors.Is(err, pgxErrNoRows) {
 			return BotRoutine{}, ErrNotFound
