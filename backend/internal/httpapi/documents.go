@@ -32,6 +32,8 @@ type DocStore interface {
 	List(ctx context.Context, userID string) ([]storage.Document, error)
 	ListByProject(ctx context.Context, projectID, userID string) ([]storage.Document, error)
 	ReadyIDsByProject(ctx context.Context, projectID, userID string) ([]string, error)
+	ListByConversation(ctx context.Context, conversationID, userID string) ([]storage.Document, error)
+	ReadyIDsByConversation(ctx context.Context, conversationID, userID string) ([]string, error)
 	Delete(ctx context.Context, id, userID string) error
 }
 
@@ -70,16 +72,17 @@ var allowedUploadTypes = map[string]string{
 }
 
 type documentJSON struct {
-	ID         string `json:"id"`
-	ProjectID  string `json:"projectId,omitempty"`
-	Attempts   int    `json:"attempts"`
-	Filename   string `json:"filename"`
-	Mime       string `json:"mime"`
-	SizeBytes  int64  `json:"sizeBytes"`
-	Status     string `json:"status"`
-	Error      string `json:"error,omitempty"`
-	ChunkCount int    `json:"chunkCount"`
-	CreatedAt  string `json:"createdAt"`
+	ID             string `json:"id"`
+	ProjectID      string `json:"projectId,omitempty"`
+	ConversationID string `json:"conversationId,omitempty"`
+	Attempts       int    `json:"attempts"`
+	Filename       string `json:"filename"`
+	Mime           string `json:"mime"`
+	SizeBytes      int64  `json:"sizeBytes"`
+	Status         string `json:"status"`
+	Error          string `json:"error,omitempty"`
+	ChunkCount     int    `json:"chunkCount"`
+	CreatedAt      string `json:"createdAt"`
 }
 
 func documentToJSON(d storage.Document) documentJSON {
@@ -87,8 +90,12 @@ func documentToJSON(d storage.Document) documentJSON {
 	if d.ProjectID != nil {
 		pid = *d.ProjectID
 	}
+	cid := ""
+	if d.ConversationID != nil {
+		cid = *d.ConversationID
+	}
 	return documentJSON{
-		ProjectID: pid, Attempts: d.Attempts,
+		ProjectID: pid, ConversationID: cid, Attempts: d.Attempts,
 		ID: d.ID, Filename: d.Filename, Mime: d.Mime, SizeBytes: d.SizeBytes,
 		Status: d.Status, Error: d.Error, ChunkCount: d.ChunkCount, CreatedAt: d.CreatedAt.UTC().Format(timeRFC3339),
 	}
@@ -162,7 +169,10 @@ func (s *Server) queueUpload(w http.ResponseWriter, r *http.Request, doc storage
 	doc.SizeBytes = int64(len(content))
 	doc.Status = storage.DocPending
 	rc := s.deps.Cfg.RAG
-	created, err := s.deps.Docs.CreateChecked(r.Context(), doc, storage.DocQuota{MaxCount: rc.MaxDocsPerUser, MaxBytes: rc.MaxDocBytesPerUser})
+	created, err := s.deps.Docs.CreateChecked(r.Context(), doc, storage.DocQuota{
+		MaxCount: rc.MaxDocsPerUser, MaxBytes: rc.MaxDocBytesPerUser,
+		AttachMaxCount: rc.AttachmentMaxPerUser, AttachMaxBytes: rc.AttachmentMaxBytesPerUser,
+	})
 	var dup *storage.DuplicateDocumentError
 	var quota *storage.QuotaExceededError
 	switch {
@@ -174,6 +184,11 @@ func (s *Server) queueUpload(w http.ResponseWriter, r *http.Request, doc storage
 		return
 	case errors.Is(err, storage.ErrDuplicate):
 		writeError(w, http.StatusConflict, "duplicate_document", "this file is already uploaded")
+		return
+	case errors.As(err, &quota) && quota.Attachments:
+		writeError(w, http.StatusForbidden, "quota_exceeded", fmt.Sprintf(
+			"attachment quota reached (%d of %s files, %s of %s used)", quota.Usage.Count, limitStr(int64(quota.Quota.MaxCount)),
+			bytesStr(quota.Usage.Bytes), limitBytesStr(quota.Quota.MaxBytes)))
 		return
 	case errors.As(err, &quota):
 		writeError(w, http.StatusForbidden, "quota_exceeded", fmt.Sprintf(

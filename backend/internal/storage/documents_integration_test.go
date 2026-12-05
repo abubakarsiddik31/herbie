@@ -176,3 +176,76 @@ func setDocStatus(ctx context.Context, pool *pgxpool.Pool, id, status, errMsg st
 		id, status, errMsg, chunks)
 	return err
 }
+
+func TestConversationAttachmentsScopeDedupeAndQuota(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	users := NewUsers(pool)
+	user, err := users.Create(ctx, "att-scope@test.dev", "hash")
+	if err != nil {
+		user, err = users.ByEmail(ctx, "att-scope@test.dev")
+	}
+	if err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	convs := NewConversations(pool)
+	conv, err := convs.Create(ctx, user.ID, "att", ConversationPatch{})
+	if err != nil {
+		t.Fatalf("conversation: %v", err)
+	}
+	repo := NewDocuments(pool)
+	mk := func(name, hash string, size int64, cid *string) Document {
+		return Document{UserID: user.ID, ObjectKey: user.ID + "/" + name, Filename: name, Mime: "text/plain", SizeBytes: size, ContentHash: hash, ConversationID: cid}
+	}
+	q := DocQuota{AttachMaxCount: 2, AttachMaxBytes: 100}
+
+	a, err := repo.CreateChecked(ctx, mk("a.txt", "h-"+conv.ID+"-a", 60, &conv.ID), q)
+	if err != nil {
+		t.Fatalf("attach a: %v", err)
+	}
+	// Same bytes as a library document is a different scope, not a duplicate.
+	if _, err := repo.CreateChecked(ctx, mk("a-lib.txt", "h-"+conv.ID+"-a", 5, nil), q); err != nil {
+		t.Fatalf("library copy: %v", err)
+	}
+	var dup *DuplicateDocumentError
+	if _, err := repo.CreateChecked(ctx, mk("a2.txt", "h-"+conv.ID+"-a", 5, &conv.ID), q); !errors.As(err, &dup) {
+		t.Fatalf("want duplicate, got %v", err)
+	}
+	var qe *QuotaExceededError
+	if _, err := repo.CreateChecked(ctx, mk("b.txt", "h-"+conv.ID+"-b", 50, &conv.ID), q); !errors.As(err, &qe) || !qe.Attachments {
+		t.Fatalf("want attachment bytes quota, got %v", err)
+	}
+	if _, err := repo.CreateChecked(ctx, mk("c.txt", "h-"+conv.ID+"-c", 10, &conv.ID), q); err != nil {
+		t.Fatalf("attach c: %v", err)
+	}
+	if _, err := repo.CreateChecked(ctx, mk("d.txt", "h-"+conv.ID+"-d", 1, &conv.ID), q); !errors.As(err, &qe) || !qe.Attachments {
+		t.Fatalf("want attachment count quota, got %v", err)
+	}
+
+	lib, _ := repo.ListLibrary(ctx, user.ID)
+	for _, d := range lib {
+		if d.ConversationID != nil {
+			t.Fatalf("library listing leaked an attachment: %+v", d)
+		}
+	}
+	if err := setDocStatus(ctx, pool, a.ID, "ready", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := repo.ReadyIDsByConversation(ctx, conv.ID, user.ID)
+	if err != nil || len(ids) != 1 || ids[0] != a.ID {
+		t.Fatalf("ready ids: %v %v", ids, err)
+	}
+	libIDs, _ := repo.ReadyIDsLibrary(ctx, user.ID)
+	for _, id := range libIDs {
+		if id == a.ID {
+			t.Fatal("attachment in library scope")
+		}
+	}
+	// Deleting the conversation cascades to its attachments.
+	if err := convs.Delete(ctx, conv.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Get(ctx, a.ID, user.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("attachment should be gone, got %v", err)
+	}
+}

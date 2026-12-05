@@ -13,6 +13,8 @@ export interface PendingImage {
   /** Object URL for the composer preview. */
   previewUrl: string;
   name: string;
+  /** The original file, persisted as an attachment document for OCR indexing. */
+  file?: File;
 }
 
 // readImageFiles validates and decodes picked image files. It stops at the
@@ -40,6 +42,7 @@ export async function readImageFiles(files: File[]): Promise<{ images: PendingIm
         data: dataUrl.slice(dataUrl.indexOf(",") + 1),
         previewUrl: URL.createObjectURL(file),
         name: file.name,
+        file,
       });
     } catch {
       errors.push(`${file.name}: could not be read.`);

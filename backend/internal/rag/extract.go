@@ -72,6 +72,17 @@ func ExtractSectionsOCR(mime, filename string, r io.Reader, ocr pdfextract.OCREn
 		return nil, info, nil
 	}
 
+	if imgFormat := imageFormat(mime); imgFormat != "" {
+		secs, info, err := imageSections(buf, imgFormat, ocr)
+		if err != nil {
+			return nil, info, err
+		}
+		for i := range secs {
+			secs[i].Text = cleanExtractedText(secs[i].Text)
+		}
+		return secs, info, nil
+	}
+
 	format := resolveFormat(buf, filename, mime)
 	var secs []Section
 	switch format {
@@ -302,4 +313,48 @@ func markdownSections(text string) []Section {
 		kept = append(kept, s)
 	}
 	return kept
+}
+
+// ImageMIMEs are the image types an attachment may be OCR'd from.
+var ImageMIMEs = map[string]string{
+	"image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp", "image/gif": "gif",
+}
+
+// imageFormat returns the OCR engine's format name for an image mime, or ""
+// when the mime is not an image.
+func imageFormat(mime string) string { return ImageMIMEs[strings.ToLower(mime)] }
+
+// imageSections transcribes a standalone image through the OCR engine, the
+// same vision model that reads scanned PDF pages. Without an engine there is
+// nothing to index, which the caller reports as unreadable.
+func imageSections(buf []byte, format string, ocr pdfextract.OCREngine) ([]Section, ExtractInfo, error) {
+	var info ExtractInfo
+	if ocr == nil {
+		info.Unreadable = 1
+		return nil, info, nil
+	}
+	var text string
+	if mr, ok := ocr.(pdfextract.MarkdownRecognizer); ok {
+		res, err := mr.RecognizeMarkdown(context.Background(), buf, format, pdfextract.Rect{})
+		if err != nil {
+			return nil, info, fmt.Errorf("ocr image: %w", err)
+		}
+		text = res.Markdown
+		info.OCRUsage = res.Usage
+	} else {
+		spans, err := ocr.RecognizePage(context.Background(), buf, format, pdfextract.Rect{})
+		if err != nil {
+			return nil, info, fmt.Errorf("ocr image: %w", err)
+		}
+		parts := make([]string, 0, len(spans))
+		for _, sp := range spans {
+			parts = append(parts, sp.Text)
+		}
+		text = strings.Join(parts, "\n")
+	}
+	info.OCRPages = []int{1}
+	if strings.TrimSpace(text) == "" {
+		return nil, info, nil
+	}
+	return []Section{{Page: 1, Text: text, OCR: true}}, info, nil
 }

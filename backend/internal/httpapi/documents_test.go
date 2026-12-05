@@ -31,15 +31,20 @@ type fakeDocs struct {
 }
 
 func (f *fakeDocs) CreateChecked(ctx context.Context, d storage.Document, q storage.DocQuota) (storage.Document, error) {
-	var count int
-	var bytes int64
+	var count, attCount int
+	var bytes, attBytes int64
 	for _, r := range f.rows {
 		if r.UserID != d.UserID {
 			continue
 		}
 		count++
 		bytes += r.SizeBytes
-		sameScope := (r.ProjectID == nil && d.ProjectID == nil) || (r.ProjectID != nil && d.ProjectID != nil && *r.ProjectID == *d.ProjectID)
+		sameScope := ((r.ProjectID == nil && d.ProjectID == nil) || (r.ProjectID != nil && d.ProjectID != nil && *r.ProjectID == *d.ProjectID)) &&
+			((r.ConversationID == nil && d.ConversationID == nil) || (r.ConversationID != nil && d.ConversationID != nil && *r.ConversationID == *d.ConversationID))
+		if r.ConversationID != nil {
+			attCount++
+			attBytes += r.SizeBytes
+		}
 		if sameScope && d.ContentHash != "" && r.ContentHash == d.ContentHash {
 			return storage.Document{}, &storage.DuplicateDocumentError{Existing: r}
 		}
@@ -47,7 +52,31 @@ func (f *fakeDocs) CreateChecked(ctx context.Context, d storage.Document, q stor
 	if (q.MaxCount > 0 && count+1 > q.MaxCount) || (q.MaxBytes > 0 && bytes+d.SizeBytes > q.MaxBytes) {
 		return storage.Document{}, &storage.QuotaExceededError{Usage: storage.DocUsage{Count: count, Bytes: bytes}, Quota: q}
 	}
+	if d.ConversationID != nil && ((q.AttachMaxCount > 0 && attCount+1 > q.AttachMaxCount) || (q.AttachMaxBytes > 0 && attBytes+d.SizeBytes > q.AttachMaxBytes)) {
+		return storage.Document{}, &storage.QuotaExceededError{
+			Usage: storage.DocUsage{Count: attCount, Bytes: attBytes}, Quota: storage.DocQuota{MaxCount: q.AttachMaxCount, MaxBytes: q.AttachMaxBytes}, Attachments: true}
+	}
 	return f.Create(ctx, d)
+}
+
+func (f *fakeDocs) ListByConversation(_ context.Context, convID, userID string) ([]storage.Document, error) {
+	var out []storage.Document
+	for _, d := range f.rows {
+		if d.UserID == userID && d.ConversationID != nil && *d.ConversationID == convID {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeDocs) ReadyIDsByConversation(_ context.Context, convID, userID string) ([]string, error) {
+	var out []string
+	for _, d := range f.rows {
+		if d.UserID == userID && d.ConversationID != nil && *d.ConversationID == convID && d.Status == "ready" {
+			out = append(out, d.ID)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeDocs) Retry(_ context.Context, id, userID string) (storage.Document, error) {
@@ -66,7 +95,7 @@ func (f *fakeDocs) Retry(_ context.Context, id, userID string) (storage.Document
 func (f *fakeDocs) ListLibrary(_ context.Context, userID string) ([]storage.Document, error) {
 	var out []storage.Document
 	for _, d := range f.rows {
-		if d.UserID == userID && d.ProjectID == nil {
+		if d.UserID == userID && d.ProjectID == nil && d.ConversationID == nil {
 			out = append(out, d)
 		}
 	}
@@ -76,7 +105,7 @@ func (f *fakeDocs) ListLibrary(_ context.Context, userID string) ([]storage.Docu
 func (f *fakeDocs) ReadyIDsLibrary(_ context.Context, userID string) ([]string, error) {
 	var out []string
 	for _, d := range f.rows {
-		if d.UserID == userID && d.ProjectID == nil && d.Status == "ready" {
+		if d.UserID == userID && d.ProjectID == nil && d.ConversationID == nil && d.Status == "ready" {
 			out = append(out, d.ID)
 		}
 	}

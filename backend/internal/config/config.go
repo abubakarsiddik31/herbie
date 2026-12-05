@@ -173,9 +173,15 @@ type RAGConfig struct {
 	// Per-user stored-document quotas (0 = unlimited) and the ingestion queue.
 	MaxDocsPerUser     int
 	MaxDocBytesPerUser int64
-	IngestMaxAttempts  int
-	IngestWorkers      int
-	IngestBackoffBase  time.Duration
+	// Chat attachments persisted as conversation documents: the per-file cap
+	// (larger than the inline cap) and a per-user quota on top of the overall
+	// document quota (0 = unlimited).
+	AttachmentMaxBytes        int64
+	AttachmentMaxPerUser      int
+	AttachmentMaxBytesPerUser int64
+	IngestMaxAttempts         int
+	IngestWorkers             int
+	IngestBackoffBase         time.Duration
 
 	RetrievalAlpha float64
 	RetrieveMult   int
@@ -547,23 +553,26 @@ func Load() (Config, error) {
 		BotFileMaxBytes:        botFileMaxBytes,
 
 		RAG: RAGConfig{
-			Enabled:            envBool("RAG_ENABLED", false),
-			WeaviateURL:        env("WEAVIATE_URL", "http://localhost:8081"),
-			MinIOEndpoint:      env("MINIO_ENDPOINT", "localhost:9000"),
-			MinIOAccessKey:     env("MINIO_ACCESS_KEY", "golem"),
-			MinIOSecretKey:     env("MINIO_SECRET_KEY", "golem1234"),
-			MinIOUseSSL:        envBool("MINIO_USE_SSL", false),
-			DocumentsBucket:    env("DOCUMENTS_BUCKET", "golem-chatbot-documents"),
-			EmbeddingModel:     env("EMBEDDING_MODEL", "gemini-embedding-001"),
-			EmbeddingDims:      dims,
-			EmbedBatchSize:     batch,
-			EmbeddingInputRate: embedRate,
-			MaxUploadBytes:     envInt64("MAX_UPLOAD_BYTES", 20<<20),
-			MaxDocsPerUser:     envIntOr("MAX_DOCS_PER_USER", 500),
-			MaxDocBytesPerUser: envInt64("MAX_DOC_BYTES_PER_USER", 1<<30),
-			IngestMaxAttempts:  envIntOr("INGEST_MAX_ATTEMPTS", 4),
-			IngestWorkers:      envIntOr("INGEST_WORKERS", 2),
-			IngestBackoffBase:  time.Duration(envIntOr("INGEST_BACKOFF_SECONDS", 30)) * time.Second,
+			Enabled:                   envBool("RAG_ENABLED", false),
+			WeaviateURL:               env("WEAVIATE_URL", "http://localhost:8081"),
+			MinIOEndpoint:             env("MINIO_ENDPOINT", "localhost:9000"),
+			MinIOAccessKey:            env("MINIO_ACCESS_KEY", "golem"),
+			MinIOSecretKey:            env("MINIO_SECRET_KEY", "golem1234"),
+			MinIOUseSSL:               envBool("MINIO_USE_SSL", false),
+			DocumentsBucket:           env("DOCUMENTS_BUCKET", "golem-chatbot-documents"),
+			EmbeddingModel:            env("EMBEDDING_MODEL", "gemini-embedding-001"),
+			EmbeddingDims:             dims,
+			EmbedBatchSize:            batch,
+			EmbeddingInputRate:        embedRate,
+			MaxUploadBytes:            envInt64("MAX_UPLOAD_BYTES", 20<<20),
+			MaxDocsPerUser:            envIntOr("MAX_DOCS_PER_USER", 500),
+			MaxDocBytesPerUser:        envInt64("MAX_DOC_BYTES_PER_USER", 1<<30),
+			AttachmentMaxBytes:        envInt64("ATTACHMENT_MAX_BYTES", 50<<20),
+			AttachmentMaxPerUser:      envIntOr("ATTACHMENT_MAX_PER_USER", 200),
+			AttachmentMaxBytesPerUser: envInt64("ATTACHMENT_MAX_BYTES_PER_USER", 512<<20),
+			IngestMaxAttempts:         envIntOr("INGEST_MAX_ATTEMPTS", 4),
+			IngestWorkers:             envIntOr("INGEST_WORKERS", 2),
+			IngestBackoffBase:         time.Duration(envIntOr("INGEST_BACKOFF_SECONDS", 30)) * time.Second,
 
 			RetrievalAlpha:          alpha,
 			RetrieveMult:            retrieveMult,

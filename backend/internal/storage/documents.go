@@ -30,9 +30,12 @@ var ErrNotRetryable = errors.New("storage: document is not retryable")
 // NextAttemptAt gates a pending document's next claim; LockedAt is set while
 // a worker holds the document in processing.
 type Document struct {
-	ID              string
-	UserID          string
-	ProjectID       *string
+	ID        string
+	UserID    string
+	ProjectID *string
+	// ConversationID scopes an attachment to one conversation: it is searched
+	// only there and removed with it. Never set together with ProjectID.
+	ConversationID  *string
 	ObjectKey       string
 	Filename        string
 	Mime            string
@@ -52,6 +55,10 @@ type Document struct {
 type DocQuota struct {
 	MaxCount int
 	MaxBytes int64
+	// AttachMaxCount/AttachMaxBytes additionally bound the user's
+	// conversation-scoped attachments, and apply only to a document that is one.
+	AttachMaxCount int
+	AttachMaxBytes int64
 }
 
 // DocUsage is what a user currently holds, across every status and scope.
@@ -71,6 +78,9 @@ func (e *DuplicateDocumentError) Error() string { return "storage: duplicate doc
 type QuotaExceededError struct {
 	Usage DocUsage
 	Quota DocQuota
+	// Attachments marks the conversation-attachment quota (Usage and Quota
+	// then describe attachments only) rather than the overall document quota.
+	Attachments bool
 }
 
 func (e *QuotaExceededError) Error() string { return "storage: document quota exceeded" }
@@ -95,7 +105,7 @@ type Documents struct{ pool *pgxpool.Pool }
 func NewDocuments(pool *pgxpool.Pool) *Documents { return &Documents{pool: pool} }
 
 const documentColumns = `id, user_id::text, object_key, filename, mime, size_bytes, status, COALESCE(error, ''), chunk_count, created_at, project_id::text,
-	COALESCE(content_hash, ''), attempts, next_attempt_at, locked_at, status_changed_at`
+	COALESCE(content_hash, ''), attempts, next_attempt_at, locked_at, status_changed_at, conversation_id::text`
 
 const zeroUUID = `'00000000-0000-0000-0000-000000000000'::uuid`
 
@@ -103,7 +113,7 @@ func scanDocument(row pgx.Row) (Document, error) {
 	var d Document
 	err := row.Scan(&d.ID, &d.UserID, &d.ObjectKey, &d.Filename, &d.Mime, &d.SizeBytes,
 		&d.Status, &d.Error, &d.ChunkCount, &d.CreatedAt, &d.ProjectID,
-		&d.ContentHash, &d.Attempts, &d.NextAttemptAt, &d.LockedAt, &d.StatusChangedAt)
+		&d.ContentHash, &d.Attempts, &d.NextAttemptAt, &d.LockedAt, &d.StatusChangedAt, &d.ConversationID)
 	return d, err
 }
 
@@ -129,10 +139,10 @@ func insertDocument(ctx context.Context, q docQuerier, doc Document) (Document, 
 		doc.ID = uuid.NewString()
 	}
 	row := q.QueryRow(ctx,
-		`INSERT INTO documents (id, user_id, object_key, filename, mime, size_bytes, project_id, content_hash)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))
+		`INSERT INTO documents (id, user_id, object_key, filename, mime, size_bytes, project_id, content_hash, conversation_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9)
 		 RETURNING `+documentColumns,
-		doc.ID, doc.UserID, doc.ObjectKey, doc.Filename, doc.Mime, doc.SizeBytes, doc.ProjectID, doc.ContentHash)
+		doc.ID, doc.UserID, doc.ObjectKey, doc.Filename, doc.Mime, doc.SizeBytes, doc.ProjectID, doc.ContentHash, doc.ConversationID)
 	return scanDocument(row)
 }
 
@@ -161,7 +171,7 @@ func (d *Documents) CreateChecked(ctx context.Context, doc Document, quota DocQu
 		return Document{}, fmt.Errorf("create document: lock: %w", err)
 	}
 	if doc.ContentHash != "" {
-		existing, found, err := lookupByHash(ctx, tx, doc.UserID, doc.ProjectID, doc.ContentHash)
+		existing, found, err := lookupByHash(ctx, tx, doc.UserID, doc.ProjectID, doc.ConversationID, doc.ContentHash)
 		if err != nil {
 			return Document{}, err
 		}
@@ -179,6 +189,16 @@ func (d *Documents) CreateChecked(ctx context.Context, doc Document, quota DocQu
 			return Document{}, &QuotaExceededError{Usage: usage, Quota: quota}
 		}
 	}
+	if doc.ConversationID != nil && (quota.AttachMaxCount > 0 || quota.AttachMaxBytes > 0) {
+		usage, err := attachmentUsageOf(ctx, tx, doc.UserID)
+		if err != nil {
+			return Document{}, err
+		}
+		if (quota.AttachMaxCount > 0 && usage.Count+1 > quota.AttachMaxCount) ||
+			(quota.AttachMaxBytes > 0 && usage.Bytes+doc.SizeBytes > quota.AttachMaxBytes) {
+			return Document{}, &QuotaExceededError{Usage: usage, Quota: DocQuota{MaxCount: quota.AttachMaxCount, MaxBytes: quota.AttachMaxBytes}, Attachments: true}
+		}
+	}
 	out, err := insertDocument(ctx, tx, doc)
 	if err != nil {
 		if isDuplicate(err) {
@@ -192,11 +212,12 @@ func (d *Documents) CreateChecked(ctx context.Context, doc Document, quota DocQu
 	return out, nil
 }
 
-func lookupByHash(ctx context.Context, q docQuerier, userID string, projectID *string, hash string) (Document, bool, error) {
+func lookupByHash(ctx context.Context, q docQuerier, userID string, projectID, conversationID *string, hash string) (Document, bool, error) {
 	row := q.QueryRow(ctx,
 		`SELECT `+documentColumns+` FROM documents
-		 WHERE user_id = $1 AND COALESCE(project_id, `+zeroUUID+`) = COALESCE($2::uuid, `+zeroUUID+`) AND content_hash = $3`,
-		userID, projectID, hash)
+		 WHERE user_id = $1 AND COALESCE(project_id, `+zeroUUID+`) = COALESCE($2::uuid, `+zeroUUID+`)
+		   AND COALESCE(conversation_id, `+zeroUUID+`) = COALESCE($3::uuid, `+zeroUUID+`) AND content_hash = $4`,
+		userID, projectID, conversationID, hash)
 	doc, err := scanDocument(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Document{}, false, nil
@@ -216,6 +237,22 @@ func usageOf(ctx context.Context, q docQuerier, userID string) (DocUsage, error)
 		return DocUsage{}, fmt.Errorf("document usage: %w", err)
 	}
 	return u, nil
+}
+
+func attachmentUsageOf(ctx context.Context, q docQuerier, userID string) (DocUsage, error) {
+	var u DocUsage
+	err := q.QueryRow(ctx,
+		`SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint FROM documents WHERE user_id = $1 AND conversation_id IS NOT NULL`, userID).
+		Scan(&u.Count, &u.Bytes)
+	if err != nil {
+		return DocUsage{}, fmt.Errorf("attachment usage: %w", err)
+	}
+	return u, nil
+}
+
+// AttachmentUsage reports the user's conversation-scoped attachment count and bytes.
+func (d *Documents) AttachmentUsage(ctx context.Context, userID string) (DocUsage, error) {
+	return attachmentUsageOf(ctx, d.pool, userID)
 }
 
 // Usage reports the user's stored document count and bytes.
@@ -249,7 +286,7 @@ func (d *Documents) List(ctx context.Context, userID string) ([]Document, error)
 // ListLibrary returns the user's documents that belong to no project.
 func (d *Documents) ListLibrary(ctx context.Context, userID string) ([]Document, error) {
 	rows, err := d.pool.Query(ctx,
-		`SELECT `+documentColumns+` FROM documents WHERE user_id = $1 AND project_id IS NULL ORDER BY created_at DESC`, userID)
+		`SELECT `+documentColumns+` FROM documents WHERE user_id = $1 AND project_id IS NULL AND conversation_id IS NULL ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list library documents: %w", err)
 	}
@@ -296,8 +333,27 @@ func (d *Documents) ReadyIDsByProject(ctx context.Context, projectID, userID str
 // project. A non-project conversation searches only these.
 func (d *Documents) ReadyIDsLibrary(ctx context.Context, userID string) ([]string, error) {
 	return d.readyIDs(ctx,
-		`SELECT id FROM documents WHERE user_id = $1 AND project_id IS NULL AND status = 'ready' ORDER BY created_at, id`,
+		`SELECT id FROM documents WHERE user_id = $1 AND project_id IS NULL AND conversation_id IS NULL AND status = 'ready' ORDER BY created_at, id`,
 		userID)
+}
+
+// ListByConversation returns the attachments persisted for one conversation.
+func (d *Documents) ListByConversation(ctx context.Context, conversationID, userID string) ([]Document, error) {
+	rows, err := d.pool.Query(ctx,
+		`SELECT `+documentColumns+` FROM documents WHERE user_id = $1 AND conversation_id = $2 ORDER BY created_at DESC`,
+		userID, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation documents: %w", err)
+	}
+	return scanDocuments(rows)
+}
+
+// ReadyIDsByConversation lists the IDs of a conversation's indexed
+// attachments; a chat searches them in addition to its library or project.
+func (d *Documents) ReadyIDsByConversation(ctx context.Context, conversationID, userID string) ([]string, error) {
+	return d.readyIDs(ctx,
+		`SELECT id FROM documents WHERE user_id = $1 AND conversation_id = $2 AND status = 'ready' ORDER BY created_at, id`,
+		userID, conversationID)
 }
 
 // ClaimNext atomically takes the oldest due pending document, marks it
