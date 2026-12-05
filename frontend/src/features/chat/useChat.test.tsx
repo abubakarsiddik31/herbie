@@ -122,6 +122,30 @@ describe("useChat send", () => {
     expect(result.current.trace).toContain("earlier history summarized");
   });
 
+  it("shows MCP tool progress in the run trace, collapsing ticks of the same tool", async () => {
+    server.use(
+      http.post("*/api/conversations/c1/messages", () =>
+        new HttpResponse(
+          sseBody([
+            'event: meta\ndata: {"type":"tool_progress","name":"mcp_x_slow","completed":1,"total":3,"message":"fetching"}\n\n',
+            'event: meta\ndata: {"type":"tool_progress","name":"mcp_x_slow","completed":2,"total":3,"message":"parsing"}\n\n',
+            'event: delta\ndata: {"text":"hi"}\n\n',
+            'event: done\ndata: {"messageId":"m1","inputTokens":1,"outputTokens":2,"requests":1,"costUsd":0.00001}\n\n',
+          ]),
+          { headers: { "Content-Type": "text/event-stream" } },
+        ),
+      ),
+    );
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      await result.current.send("hi", "c1");
+    });
+    const lines = result.current.trace.filter((l) => l.includes("2/3") || l.includes("1/3"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("2/3");
+    expect(lines[0]).toContain("parsing");
+  });
+
   it("surfaces run_active as a retryable error", async () => {
     server.use(
       http.get("*/api/conversations/c1/run", () => HttpResponse.json({ active: false })),

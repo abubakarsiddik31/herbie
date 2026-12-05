@@ -1421,6 +1421,9 @@ export function ChatPage() {
                       <div key={p.callId} className="rounded-lg border bg-background/70 px-3 py-2.5">
                         <div className="flex items-center gap-2">
                           <Badge variant="outline" className="font-mono text-xs">{p.toolName}</Badge>
+                          {/destructive/i.test(p.reason) && (
+                            <Badge variant="destructive" className="text-xs">destructive</Badge>
+                          )}
                           <span className="truncate font-mono text-xs text-muted-foreground">
                             {JSON.stringify(p.args)}
                           </span>

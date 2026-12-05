@@ -68,6 +68,9 @@ interface MetaPayload {
   exact?: boolean;
   requested?: string;
   used?: string;
+  completed?: number;
+  total?: number;
+  message?: string;
 }
 interface SourcesPayload { sources: Source[] }
 
@@ -142,6 +145,12 @@ export function useChat(onDone?: () => void) {
           }));
         } else if (meta.type === "tool_start") {
           setTrace((t) => [...t, `${toolLabel(meta.name)}…`]);
+        } else if (meta.type === "tool_progress") {
+          const frac = meta.total ? `${meta.completed ?? 0}/${meta.total}` : `${meta.completed ?? 0}`;
+          const line = `${toolLabel(meta.name)} · ${frac}${meta.message ? ` · ${meta.message}` : ""}`;
+          // Progress ticks replace the previous tick of the same tool so a
+          // chatty server does not flood the trace.
+          setTrace((t) => (t.length > 0 && t[t.length - 1].startsWith(`${toolLabel(meta.name)} · `) ? [...t.slice(0, -1), line] : [...t, line]));
         } else if (meta.type === "tool_end") {
           setTrace((t) => [...t, `${meta.name} ${meta.ok === false ? "failed" : "finished"}`]);
         } else if (meta.type === "fallback") {

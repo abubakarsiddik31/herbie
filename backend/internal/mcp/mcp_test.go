@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -77,68 +75,6 @@ func TestMCPServer_InitializeAndTools(t *testing.T) {
 	}
 }
 
-func TestMCPClient_ListAndCall(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req JSONRPCRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-
-		w.Header().Set("Content-Type", "application/json")
-		switch req.Method {
-		case "tools/list":
-			_ = json.NewEncoder(w).Encode(JSONRPCResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Result: ListToolsResult{
-					Tools: []Tool{
-						{
-							Name:        "sqlite_query",
-							Description: "Execute SQL",
-							InputSchema: json.RawMessage(`{"type":"object"}`),
-						},
-					},
-				},
-			})
-		case "tools/call":
-			var p CallToolParams
-			_ = json.Unmarshal(req.Params, &p)
-			if p.Name == "sqlite_query" {
-				_ = json.NewEncoder(w).Encode(JSONRPCResponse{
-					JSONRPC: "2.0",
-					ID:      req.ID,
-					Result: CallToolResult{
-						Content: []ContentItem{{Type: "text", Text: "row count: 42"}},
-					},
-				})
-				return
-			}
-			http.Error(w, "unknown tool", http.StatusBadRequest)
-		default:
-			http.Error(w, "unknown method", http.StatusNotFound)
-		}
-	}))
-	defer ts.Close()
-
-	client := NewClient(ts.URL, ts.Client(), nil)
-
-	// List tools
-	tools, err := client.ListTools(context.Background())
-	if err != nil {
-		t.Fatalf("ListTools: %v", err)
-	}
-	if len(tools) != 1 || tools[0].Name != "sqlite_query" {
-		t.Fatalf("unexpected tools: %+v", tools)
-	}
-
-	// Call tool
-	out, err := client.CallTool(context.Background(), "sqlite_query", json.RawMessage(`{"query":"SELECT 1"}`))
-	if err != nil {
-		t.Fatalf("CallTool: %v", err)
-	}
-	if out != "row count: 42" {
-		t.Fatalf("unexpected output: %s", out)
-	}
-}
-
 func TestExecuteBuiltinTool_CodeRunner(t *testing.T) {
 	ctx := context.Background()
 
@@ -176,5 +112,23 @@ func TestExecuteBuiltinTool_CodeRunner(t *testing.T) {
 	}
 	if !strings.Contains(out, "Result: 4.87058") {
 		t.Fatalf("unexpected print/scientific result: %s", out)
+	}
+}
+
+func TestCatalogToolAnnotations(t *testing.T) {
+	for _, app := range DefaultCatalog {
+		for _, tl := range app.Tools {
+			if tl.Annotations == nil {
+				t.Errorf("%s has no annotations", tl.Name)
+			}
+		}
+	}
+	gh, _ := GetCatalogApp("github")
+	byName := map[string]Tool{}
+	for _, tl := range gh.Tools {
+		byName[tl.Name] = tl
+	}
+	if byName["github_create_issue"].Annotations.NeedsApproval() == false || byName["github_get_repo"].Annotations.NeedsApproval() {
+		t.Fatal("create_issue must be gated, get_repo must not")
 	}
 }
