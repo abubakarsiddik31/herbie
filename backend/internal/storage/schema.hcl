@@ -1766,6 +1766,36 @@ table "bots" {
     null    = false
     default = sql("now()")
   }
+  column "budget_daily_micro_usd" {
+    type    = bigint
+    null    = false
+    default = 0
+  }
+  column "budget_monthly_micro_usd" {
+    type    = bigint
+    null    = false
+    default = 0
+  }
+  column "max_retries" {
+    type    = integer
+    null    = false
+    default = 2
+  }
+  column "notify_on" {
+    type    = text
+    null    = false
+    default = "failure"
+  }
+  column "notify_email" {
+    type    = boolean
+    null    = false
+    default = false
+  }
+  column "notify_webhook_url" {
+    type    = text
+    null    = false
+    default = ""
+  }
   primary_key {
     columns = [column.id]
   }
@@ -1914,6 +1944,15 @@ table "bot_runs" {
     type = timestamptz
     null = true
   }
+  column "attempt" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+  column "retry_at" {
+    type = timestamptz
+    null = true
+  }
   primary_key {
     columns = [column.id]
   }
@@ -1946,6 +1985,81 @@ table "bot_runs" {
       column = column.status
     }
     where = sql("status IN ('queued','running','waiting_approval')")
+  }
+}
+
+table "bot_notifications" {
+  schema = schema.public
+  column "id" {
+    type    = uuid
+    null    = false
+    default = sql("gen_random_uuid()")
+  }
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "bot_id" {
+    type = uuid
+    null = false
+  }
+  column "run_id" {
+    type = uuid
+    null = false
+  }
+  column "kind" {
+    type = text
+    null = false
+  }
+  column "title" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "body" {
+    type    = text
+    null    = false
+    default = ""
+  }
+  column "read_at" {
+    type = timestamptz
+    null = true
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  foreign_key "bot_notifications_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "bot_notifications_bot_id_fkey" {
+    columns     = [column.bot_id]
+    ref_columns = [table.bots.column.id]
+    on_delete   = CASCADE
+  }
+  foreign_key "bot_notifications_run_id_fkey" {
+    columns     = [column.run_id]
+    ref_columns = [table.bot_runs.column.id]
+    on_delete   = CASCADE
+  }
+  index "idx_bot_notifications_user" {
+    on {
+      column = column.user_id
+    }
+    on {
+      column = column.created_at
+      desc   = true
+    }
+  }
+  index "idx_bot_notifications_run" {
+    unique  = true
+    columns = [column.run_id]
   }
 }
 

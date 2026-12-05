@@ -69,8 +69,14 @@ type ServerDeps struct {
 	BotFiles    BotFileStore
 	BotRuns     BotRunStore
 	BotRoutines BotRoutineStore
-	Agent       *chat.Agent
-	Rates       cost.Table
+	// BotNotifications is the run inbox; UserLookup resolves the owner's
+	// email for notification mail; NotifyHTTP overrides the webhook client
+	// (tests). All optional: nil disables that channel.
+	BotNotifications BotNotificationStore
+	UserLookup       UserLookup
+	NotifyHTTP       *http.Client
+	Agent            *chat.Agent
+	Rates            cost.Table
 	// ModelKeys are the environment provider keys, the bootstrap fallback
 	// beneath admin-managed ProviderSettings.
 	ModelKeys        chat.ProviderKeys
@@ -350,6 +356,8 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("PATCH /api/bots/routines/{id}", s.handleUpdateRoutine)
 	authed.HandleFunc("DELETE /api/bots/routines/{id}", s.handleDeleteRoutine)
 	authed.HandleFunc("POST /api/bots/routines/{id}/run", s.handleRunRoutineNow)
+	authed.HandleFunc("GET /api/bot-notifications", s.handleListBotNotifications)
+	authed.HandleFunc("POST /api/bot-notifications/read", s.handleReadBotNotifications)
 	authed.HandleFunc("GET /api/bots/{id}/runs", s.handleListBotRuns)
 	authed.HandleFunc("GET /api/bot-runs/{id}", s.handleGetBotRun)
 	authed.HandleFunc("POST /api/bot-runs/{id}/cancel", s.handleCancelBotRun)

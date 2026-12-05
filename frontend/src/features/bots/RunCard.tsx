@@ -22,6 +22,20 @@ export const RUN_STATUS_STYLES: Record<BotRunStatus, string> = {
   cancelled: "border-slate-500/30 text-slate-500 dark:text-slate-400",
 };
 
+/** Failure codes the backend stores verbatim, in plain words. */
+export function describeRunError(error: string): string {
+  switch (error) {
+    case "budget_exceeded":
+      return "Stopped: your usage budget was reached.";
+    case "bot_budget_exceeded":
+      return "Stopped: this bot's spend cap was reached.";
+    case "account_suspended":
+      return "Stopped: the account is suspended.";
+    default:
+      return error;
+  }
+}
+
 export const RUN_STATUS_LABELS: Record<BotRunStatus, string> = {
   queued: "Queued",
   running: "Running",
@@ -175,7 +189,15 @@ export function RunCard({ run }: { run: BotRun }) {
       )}
 
       {run.status === "failed" && run.error && (
-        <p className="text-xs text-destructive">{run.error}</p>
+        <p className="text-xs text-destructive">{describeRunError(run.error)}</p>
+      )}
+
+      {run.status === "queued" && (run.attempt ?? 0) > 0 && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          Retry {run.attempt} scheduled
+          {run.retryAt ? ` for ${new Date(run.retryAt).toLocaleTimeString()}` : ""}
+          {run.error ? ` — last error: ${run.error}` : ""}
+        </p>
       )}
 
       {pending.length > 0 && (

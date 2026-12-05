@@ -145,6 +145,14 @@ type botDTO struct {
 	CreatedAt       string   `json:"createdAt"`
 	UpdatedAt       string   `json:"updatedAt"`
 	ConversationID  string   `json:"conversationId"` // latest bot-scoped conversation, "" when none
+	// Operations: spend caps in USD (0 = unlimited), automatic retry count,
+	// and where to alert. See botops.go.
+	BudgetDailyUSD   float64 `json:"budgetDailyUsd"`
+	BudgetMonthlyUSD float64 `json:"budgetMonthlyUsd"`
+	MaxRetries       int     `json:"maxRetries"`
+	NotifyOn         string  `json:"notifyOn"`
+	NotifyEmail      bool    `json:"notifyEmail"`
+	NotifyWebhookURL string  `json:"notifyWebhookUrl"`
 }
 
 func toBotDTO(b storage.Bot, conversationID string) botDTO {
@@ -155,6 +163,8 @@ func toBotDTO(b storage.Bot, conversationID string) botDTO {
 		RagEnabled: b.RagEnabled, IsArchived: b.IsArchived,
 		CreatedAt: b.CreatedAt.UTC().Format(timeRFC3339), UpdatedAt: b.UpdatedAt.UTC().Format(timeRFC3339),
 		ConversationID: conversationID,
+		BudgetDailyUSD: microsToCap(b.BudgetDailyMicroUSD), BudgetMonthlyUSD: microsToCap(b.BudgetMonthlyMicroUSD),
+		MaxRetries: b.MaxRetries, NotifyOn: b.NotifyOn, NotifyEmail: b.NotifyEmail, NotifyWebhookURL: b.NotifyWebhookURL,
 	}
 }
 
@@ -195,9 +205,15 @@ func (s *Server) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 		Temperature  *float64 `json:"temperature"`
 		RagEnabled   *bool    `json:"ragEnabled"`
 		generationInput
+		botOpsInput
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid body")
+		return
+	}
+	var ops storage.BotPatch
+	if err := req.botOpsInput.applyTo(r.Context(), s, &ops); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_ops", err.Error())
 		return
 	}
 	name, err := validateBotName(req.Name)
@@ -253,7 +269,13 @@ func (s *Server) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 		UserID: userID, Name: name, Emoji: emoji, Color: color,
 		Instructions: req.Instructions, Model: req.Model, Temperature: req.Temperature,
 		TopP: req.TopP, MaxOutputTokens: derefIntPtr(req.MaxOutputTokens), Reasoning: derefStringPtr(req.Reasoning),
-		RagEnabled: rag,
+		RagEnabled:            rag,
+		BudgetDailyMicroUSD:   derefInt64(ops.BudgetDailyMicroUSD),
+		BudgetMonthlyMicroUSD: derefInt64(ops.BudgetMonthlyMicroUSD),
+		MaxRetries:            derefIntOr(ops.MaxRetries, defaultBotMaxRetries),
+		NotifyOn:              derefStrOr(ops.NotifyOn, botNotifyFailure),
+		NotifyEmail:           ops.NotifyEmail != nil && *ops.NotifyEmail,
+		NotifyWebhookURL:      derefStrOr(ops.NotifyWebhookURL, ""),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "failed to create bot")
@@ -343,6 +365,7 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		RagEnabled       *bool    `json:"ragEnabled"`
 		IsArchived       *bool    `json:"isArchived"`
 		generationInput
+		botOpsInput
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid body")
@@ -361,6 +384,10 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		Reasoning:        req.Reasoning,
 		RagEnabled:       req.RagEnabled,
 		IsArchived:       req.IsArchived,
+	}
+	if err := req.botOpsInput.applyTo(r.Context(), s, &patch); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_ops", err.Error())
+		return
 	}
 	if req.Name != nil {
 		name, err := validateBotName(*req.Name)

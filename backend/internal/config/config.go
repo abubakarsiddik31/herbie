@@ -103,6 +103,10 @@ type Config struct {
 	BotRunnerEnabled      bool
 	BotRunnerConcurrency  int
 	BotRunnerPollInterval time.Duration
+	// BotRetryBase/BotRetryMax shape the exponential backoff between
+	// automatic retries of a failed bot run (base, 2x base, ... capped).
+	BotRetryBase time.Duration
+	BotRetryMax  time.Duration
 
 	// Routine scheduler (the runner's second goroutine): TickInterval is
 	// how often enabled bot routines are checked for due occurrences;
@@ -288,6 +292,20 @@ func Load() (Config, error) {
 	}
 	if botPollMs <= 0 {
 		botPollMs = 2000
+	}
+	botRetryBaseSec, err := envInt("BOT_RETRY_BASE_SECONDS", 30)
+	if err != nil {
+		return Config{}, err
+	}
+	if botRetryBaseSec <= 0 {
+		botRetryBaseSec = 30
+	}
+	botRetryMaxSec, err := envInt("BOT_RETRY_MAX_SECONDS", 600)
+	if err != nil {
+		return Config{}, err
+	}
+	if botRetryMaxSec < botRetryBaseSec {
+		botRetryMaxSec = botRetryBaseSec
 	}
 	routineTickMs, err := envInt("BOT_ROUTINE_TICK_MS", 30000)
 	if err != nil {
@@ -556,6 +574,8 @@ func Load() (Config, error) {
 		BotRunnerEnabled:      envBool("BOT_RUNNER_ENABLED", true),
 		BotRunnerConcurrency:  botConc,
 		BotRunnerPollInterval: time.Duration(botPollMs) * time.Millisecond,
+		BotRetryBase:          time.Duration(botRetryBaseSec) * time.Second,
+		BotRetryMax:           time.Duration(botRetryMaxSec) * time.Second,
 
 		BotRoutineTickInterval: time.Duration(routineTickMs) * time.Millisecond,
 		MaxRoutinesPerBot:      maxRoutines,

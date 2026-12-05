@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ApiError } from "@/lib/api";
-import type { Bot, ModelsResponse } from "@/lib/types";
+import type { Bot, BotNotifyOn, ModelsResponse } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -49,6 +49,12 @@ export function BotFormDialog({ open, onOpenChange, bot }: Props) {
   const [maxOutputTokens, setMaxOutputTokens] = useState(0);
   const [reasoning, setReasoning] = useState<"low" | "medium" | "high" | "">("");
   const [ragEnabled, setRagEnabled] = useState(true);
+  const [budgetDaily, setBudgetDaily] = useState(0);
+  const [budgetMonthly, setBudgetMonthly] = useState(0);
+  const [maxRetries, setMaxRetries] = useState(2);
+  const [notifyOn, setNotifyOn] = useState<BotNotifyOn>("failure");
+  const [notifyEmail, setNotifyEmail] = useState(false);
+  const [webhookUrl, setWebhookUrl] = useState("");
 
   // Re-seed the form each time the dialog opens so cancels never leak edits.
   useEffect(() => {
@@ -62,6 +68,12 @@ export function BotFormDialog({ open, onOpenChange, bot }: Props) {
       setMaxOutputTokens(bot?.maxOutputTokens ?? 0);
       setReasoning(bot?.reasoning ?? "");
       setRagEnabled(bot?.ragEnabled ?? true);
+      setBudgetDaily(bot?.budgetDailyUsd ?? 0);
+      setBudgetMonthly(bot?.budgetMonthlyUsd ?? 0);
+      setMaxRetries(bot?.maxRetries ?? 2);
+      setNotifyOn(bot?.notifyOn ?? "failure");
+      setNotifyEmail(bot?.notifyEmail ?? false);
+      setWebhookUrl(bot?.notifyWebhookUrl ?? "");
     }
   }, [open, bot]);
 
@@ -88,6 +100,12 @@ export function BotFormDialog({ open, onOpenChange, bot }: Props) {
       maxOutputTokens,
       reasoning,
       ragEnabled,
+      budgetDailyUsd: budgetDaily,
+      budgetMonthlyUsd: budgetMonthly,
+      maxRetries,
+      notifyOn,
+      notifyEmail,
+      notifyWebhookUrl: webhookUrl.trim(),
     };
     const opts = {
       onSuccess: () => {
@@ -103,7 +121,7 @@ export function BotFormDialog({ open, onOpenChange, bot }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} className="sm:max-w-md">
+      <DialogContent showCloseButton={false} className="max-h-[90vh] overflow-y-auto sm:max-w-md">
         <form onSubmit={handleSubmit}>
           <DialogHeader>
             <DialogTitle>{bot ? "Edit bot" : "New bot"}</DialogTitle>
@@ -257,6 +275,80 @@ export function BotFormDialog({ open, onOpenChange, bot }: Props) {
               </div>
               <Switch id="bot-rag" checked={ragEnabled} onCheckedChange={setRagEnabled} />
             </div>
+
+            <fieldset className="grid gap-3 rounded-lg border border-border/60 p-3">
+              <legend className="px-1 text-xs font-medium text-muted-foreground">Unattended runs</legend>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="bot-budget-daily">Daily budget (USD)</Label>
+                  <Input
+                    id="bot-budget-daily"
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={budgetDaily}
+                    onChange={(e) => setBudgetDaily(Math.max(0, Number(e.target.value) || 0))}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="bot-budget-monthly">Monthly budget (USD)</Label>
+                  <Input
+                    id="bot-budget-monthly"
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={budgetMonthly}
+                    onChange={(e) => setBudgetMonthly(Math.max(0, Number(e.target.value) || 0))}
+                  />
+                </div>
+              </div>
+              <p className="-mt-1 text-[11px] text-muted-foreground">
+                0 means unlimited. Caps count this bot&apos;s own runs (UTC day and month) and stop
+                it before it overspends.
+              </p>
+              <div className="grid gap-1.5">
+                <Label htmlFor="bot-retries">Retries on failure</Label>
+                <select
+                  id="bot-retries"
+                  value={maxRetries}
+                  onChange={(e) => setMaxRetries(Number(e.target.value))}
+                  className="h-9 w-full rounded-md border border-input bg-transparent px-2.5 text-sm outline-none"
+                >
+                  {[0, 1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>
+                      {n === 0 ? "Don't retry" : `${n} ${n === 1 ? "retry" : "retries"} with backoff`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="bot-notify-on">Notify me</Label>
+                <select
+                  id="bot-notify-on"
+                  value={notifyOn}
+                  onChange={(e) => setNotifyOn(e.target.value as BotNotifyOn)}
+                  className="h-9 w-full rounded-md border border-input bg-transparent px-2.5 text-sm outline-none"
+                >
+                  <option value="failure">When a run fails or hits a budget</option>
+                  <option value="always">After every run</option>
+                  <option value="none">Never</option>
+                </select>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor="bot-notify-email">Also email me</Label>
+                <Switch id="bot-notify-email" checked={notifyEmail} onCheckedChange={setNotifyEmail} />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="bot-webhook">Webhook URL</Label>
+                <Input
+                  id="bot-webhook"
+                  type="url"
+                  value={webhookUrl}
+                  onChange={(e) => setWebhookUrl(e.target.value)}
+                  placeholder="https://hooks.slack.com/… (optional)"
+                />
+              </div>
+            </fieldset>
           </div>
 
           <DialogFooter>

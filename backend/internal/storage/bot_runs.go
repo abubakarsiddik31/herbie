@@ -26,9 +26,13 @@ type BotRun struct {
 	OutputTokens   int
 	Requests       int
 	CostMicroUsd   int64
-	CreatedAt      *time.Time
-	StartedAt      *time.Time
-	FinishedAt     *time.Time
+	// Attempt counts automatic retries already made (0 = first attempt);
+	// RetryAt is the earliest instant a requeued retry may be claimed.
+	Attempt    int
+	RetryAt    *time.Time
+	CreatedAt  *time.Time
+	StartedAt  *time.Time
+	FinishedAt *time.Time
 }
 
 type BotRuns struct{ pool *pgxpool.Pool }
@@ -38,20 +42,20 @@ func NewBotRuns(pool *pgxpool.Pool) *BotRuns { return &BotRuns{pool: pool} }
 // botRunColumns matches ClaimNext's scan (no lifecycle timestamps); the Full
 // variant adds started_at/finished_at for reads. COALESCE keeps the nullable
 // error scannable into the plain string field, per documentColumns.
-const botRunColumns = `id, bot_id, conversation_id, user_id, status, task, trigger_source, COALESCE(error, ''), activity, input_tokens, output_tokens, requests, cost_micro_usd, created_at`
+const botRunColumns = `id, bot_id, conversation_id, user_id, status, task, trigger_source, COALESCE(error, ''), activity, input_tokens, output_tokens, requests, cost_micro_usd, attempt, retry_at, created_at`
 
 const botRunColumnsFull = botRunColumns + `, started_at, finished_at`
 
 func scanBotRun(row interface{ Scan(...any) error }, run *BotRun) error {
 	return row.Scan(&run.ID, &run.BotID, &run.ConversationID, &run.UserID, &run.Status, &run.Task,
 		&run.TriggerSource, &run.Error, &run.Activity, &run.InputTokens, &run.OutputTokens,
-		&run.Requests, &run.CostMicroUsd, &run.CreatedAt)
+		&run.Requests, &run.CostMicroUsd, &run.Attempt, &run.RetryAt, &run.CreatedAt)
 }
 
 func scanBotRunFull(row interface{ Scan(...any) error }, run *BotRun) error {
 	return row.Scan(&run.ID, &run.BotID, &run.ConversationID, &run.UserID, &run.Status, &run.Task,
 		&run.TriggerSource, &run.Error, &run.Activity, &run.InputTokens, &run.OutputTokens,
-		&run.Requests, &run.CostMicroUsd, &run.CreatedAt, &run.StartedAt, &run.FinishedAt)
+		&run.Requests, &run.CostMicroUsd, &run.Attempt, &run.RetryAt, &run.CreatedAt, &run.StartedAt, &run.FinishedAt)
 }
 
 func (r *BotRuns) Create(ctx context.Context, run BotRun) (BotRun, error) {
@@ -140,7 +144,7 @@ func (r *BotRuns) ClaimNext(ctx context.Context) (*BotRun, error) {
 	run := &BotRun{}
 	row := tx.QueryRow(ctx, `
 		SELECT `+botRunColumns+`
-		FROM bot_runs WHERE status='queued' ORDER BY created_at
+		FROM bot_runs WHERE status='queued' AND (retry_at IS NULL OR retry_at <= now()) ORDER BY created_at
 		FOR UPDATE SKIP LOCKED LIMIT 1`)
 	if err := scanBotRun(row, run); err != nil {
 		if errors.Is(err, pgxErrNoRows) {
@@ -179,11 +183,15 @@ func (r *BotRuns) SetWaitingApproval(ctx context.Context, id string) error {
 	return nil
 }
 
-// SetFinished records the terminal status, usage totals, and error, and
-// stamps finished_at. runErr is stored as-is ("" for clean runs).
+// SetFinished records the terminal status and error and stamps finished_at.
+// Usage ADDS to what earlier failed attempts of the run already accrued
+// (SetRetry), so a retried run's row carries its whole cost; for a first
+// attempt the columns start at 0 and this is the plain total. runErr is
+// stored as-is ("" for clean runs).
 func (r *BotRuns) SetFinished(ctx context.Context, id, status string, inputTokens, outputTokens, requests int, costMicroUsd int64, runErr string) error {
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE bot_runs SET status=$2, error=$3, input_tokens=$4, output_tokens=$5, requests=$6, cost_micro_usd=$7, finished_at=now()
+		UPDATE bot_runs SET status=$2, error=$3, input_tokens=input_tokens+$4, output_tokens=output_tokens+$5,
+			requests=requests+$6, cost_micro_usd=cost_micro_usd+$7, finished_at=now(), retry_at=NULL
 		WHERE id=$1`, id, status, runErr, inputTokens, outputTokens, requests, costMicroUsd)
 	if err != nil {
 		return err
@@ -192,6 +200,34 @@ func (r *BotRuns) SetFinished(ctx context.Context, id, status string, inputToken
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetRetry requeues a failed attempt: the run goes back to queued with the
+// attempt counter bumped, the attempt's usage accumulated, the failure kept in error for the history, and
+// retry_at holding it back until the backoff elapses. started_at clears —
+// it describes a live attempt.
+func (r *BotRuns) SetRetry(ctx context.Context, id string, attempt int, notBefore time.Time, inputTokens, outputTokens, requests int, costMicroUsd int64, runErr string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE bot_runs SET status='queued', attempt=$2, retry_at=$3, error=$4, started_at=NULL,
+			input_tokens=input_tokens+$5, output_tokens=output_tokens+$6, requests=requests+$7, cost_micro_usd=cost_micro_usd+$8
+		WHERE id=$1`, id, attempt, notBefore, runErr, inputTokens, outputTokens, requests, costMicroUsd)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SpendSince is the bot's run cost (micro-USD) from runs created at or
+// after since — the ledger behind per-bot budgets. Runs still in flight
+// carry 0 until they settle.
+func (r *BotRuns) SpendSince(ctx context.Context, botID string, since time.Time) (int64, error) {
+	var n int64
+	err := r.pool.QueryRow(ctx, `SELECT COALESCE(SUM(cost_micro_usd),0) FROM bot_runs WHERE bot_id=$1 AND created_at >= $2`,
+		botID, since).Scan(&n)
+	return n, err
 }
 
 // UpdateActivity overwrites the run's activity journal so the runner can

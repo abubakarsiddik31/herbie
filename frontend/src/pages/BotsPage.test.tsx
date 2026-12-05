@@ -31,6 +31,8 @@ vi.mock("../features/bots/useBots", () => ({
   useUpdateBot: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
   useDeleteBot: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
   useStartBotChat: () => ({ isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() }),
+  useBotNotifications: () => ({ data: { notifications: [], unread: 0 }, isLoading: false, isError: false }),
+  useMarkNotificationsRead: () => ({ isPending: false, mutate: vi.fn() }),
 }));
 
 // BotFormDialog reads the model catalog on mount; keep the test offline.
