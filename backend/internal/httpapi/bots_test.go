@@ -94,6 +94,24 @@ func (f *fakeBots) Update(_ context.Context, userID, id string, p storage.BotPat
 	if p.IsArchived != nil {
 		bot.IsArchived = *p.IsArchived
 	}
+	if p.BudgetDailyMicroUSD != nil {
+		bot.BudgetDailyMicroUSD = *p.BudgetDailyMicroUSD
+	}
+	if p.BudgetMonthlyMicroUSD != nil {
+		bot.BudgetMonthlyMicroUSD = *p.BudgetMonthlyMicroUSD
+	}
+	if p.MaxRetries != nil {
+		bot.MaxRetries = *p.MaxRetries
+	}
+	if p.NotifyOn != nil {
+		bot.NotifyOn = *p.NotifyOn
+	}
+	if p.NotifyEmail != nil {
+		bot.NotifyEmail = *p.NotifyEmail
+	}
+	if p.NotifyWebhookURL != nil {
+		bot.NotifyWebhookURL = *p.NotifyWebhookURL
+	}
 	bot.UpdatedAt = time.Now()
 	f.updates++
 	f.rows[id] = bot

@@ -58,7 +58,7 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 - [~] Attachments 2.0 (persist, auto-ingest, paste/drag-drop, quotas, image OCR done; audio/video transcription pending): persist chat attachments as documents, auto-ingest into the conversation/project corpus, OCR/vision, audio/video transcription, paste/drag-drop, larger limits under quotas.
 - [ ] Voice 2.0: server-side STT fallback for Firefox/Safari, TTS read-aloud, hands-free voice mode with interruption, per-message play.
 - [x] MCP 2.0 (see docs/mcp.md; elicitation is declined in chat, no per-user custom catalog table): resources/prompts, elicitation, progress, auth-challenge re-auth, tool annotations in approval cards, catalog CRUD/discovery (golem v1.1 APIs).
-- [ ] Bots 2.0: in-app/email/webhook notifications, run inbox, retries/backoff, failure alerts, per-bot budgets, template gallery, clearer timezone UX.
+- [ ] Bots 2.0: ~~in-app/email/webhook notifications, run inbox, retries/backoff, failure alerts, per-bot budgets~~ (done, feat/bots-2); remaining: template gallery, clearer timezone UX.
 - [ ] Workflows 2.0: cron/schedule trigger, retries and error branches, loops, versioning + rollback, run replay, template gallery.
 - [ ] Sharing/export 2.0: fork shared chat, link expiry/password, JSON/PDF export, import ChatGPT/Claude exports.
 - [ ] Models 2.0: user BYOK, admin-managed catalog, automatic fallback/router, reasoning-effort and max-token controls, context-budget UI.

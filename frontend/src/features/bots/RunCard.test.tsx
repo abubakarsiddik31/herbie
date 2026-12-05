@@ -115,4 +115,23 @@ describe("RunCard", () => {
 
     expect(h.cancel).toHaveBeenCalledWith("run-1", expect.anything());
   });
+
+  it("shows a scheduled retry for a queued run that is backing off", () => {
+    renderRunCard({
+      ...h.run,
+      status: "queued",
+      attempt: 2,
+      retryAt: "2026-10-25T10:05:00Z",
+      error: "provider 503",
+    });
+
+    expect(screen.getByText(/Retry 2 scheduled/)).toBeInTheDocument();
+    expect(screen.getByText(/last error: provider 503/)).toBeInTheDocument();
+  });
+
+  it("explains budget stops in plain words", () => {
+    renderRunCard({ ...h.run, status: "failed", error: "bot_budget_exceeded" });
+
+    expect(screen.getByText(/this bot's spend cap was reached/)).toBeInTheDocument();
+  });
 });

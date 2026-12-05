@@ -5,6 +5,8 @@ import type {
   Bot,
   BotFileMeta,
   BotMemory,
+  BotNotification,
+  BotNotifyOn,
   BotRoutine,
   BotRun,
   BotRunStatus,
@@ -34,6 +36,12 @@ export interface BotInput {
   maxOutputTokens: number;
   reasoning: "low" | "medium" | "high" | "";
   ragEnabled: boolean;
+  budgetDailyUsd?: number;
+  budgetMonthlyUsd?: number;
+  maxRetries?: number;
+  notifyOn?: BotNotifyOn;
+  notifyEmail?: boolean;
+  notifyWebhookUrl?: string;
 }
 
 export function useBots() {
@@ -303,6 +311,36 @@ export function useDeleteBotMemory(botId: string) {
       apiFetch<void>(`/api/bots/${botId}/memories/${memoryId}`, { method: "DELETE" }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["bot-memories", botId] });
+    },
+  });
+}
+
+export interface NotificationsResponse {
+  notifications: BotNotification[];
+  unread: number;
+}
+
+/** The run inbox. Polled lightly so the unread badge stays fresh. */
+export function useBotNotifications(enabled = true) {
+  return useQuery({
+    queryKey: ["bot-notifications"],
+    queryFn: () => apiFetch<NotificationsResponse>("/api/bot-notifications"),
+    enabled,
+    refetchInterval: 30_000,
+  });
+}
+
+/** Marks the given notifications read, or every unread one when ids is empty. */
+export function useMarkNotificationsRead() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) =>
+      apiFetch<{ updated: number; unread: number }>("/api/bot-notifications/read", {
+        method: "POST",
+        json: { ids },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["bot-notifications"] });
     },
   });
 }

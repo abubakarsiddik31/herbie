@@ -35,6 +35,10 @@ type BotRunStore interface {
 	ClaimNext(ctx context.Context) (*storage.BotRun, error)
 	SetWaitingApproval(ctx context.Context, id string) error
 	SetFinished(ctx context.Context, id, status string, inputTokens, outputTokens, requests int, costMicroUsd int64, runErr string) error
+	// SetRetry requeues a failed attempt behind a backoff, accumulating the
+	// attempt's usage; SpendSince is the bot's run cost since a window start.
+	SetRetry(ctx context.Context, id string, attempt int, notBefore time.Time, inputTokens, outputTokens, requests int, costMicroUsd int64, runErr string) error
+	SpendSince(ctx context.Context, botID string, since time.Time) (int64, error)
 	UpdateActivity(ctx context.Context, id string, activity []byte) error
 	RecoverRunning(ctx context.Context) error
 	HasActiveForConversation(ctx context.Context, userID, conversationID string) (bool, error)
@@ -303,7 +307,7 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 		if parent.Err() != nil {
 			return
 		}
-		_ = s.deps.BotRuns.SetFinished(settle, run.ID, "failed", 0, 0, 0, 0, msg)
+		r.finish(settle, run, "failed", 0, 0, 0, 0, msg)
 	}
 
 	release, ok := s.beginRun(run.ConversationID)
@@ -343,6 +347,12 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 	// tools register and chat.Deps carries the bot identity (plain
 	// conversations pass nil).
 	bot := s.botFor(parent, run.UserID, conv.BotID)
+	// The bot's own spend caps sit on top of the user's: a reached cap
+	// refuses the run before any prompt row exists.
+	if bdenial := s.admitBot(parent, bot, &spec); bdenial != nil {
+		fail(botDenialMessage(bdenial))
+		return
+	}
 	tools, err := s.userTools(parent, run.UserID, spec.RagEnabled, bot)
 	if err != nil {
 		fail("could not load tools: " + err.Error())
@@ -461,13 +471,13 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 			totalIn += outcome.Usage.InputTokens
 			totalOut += outcome.Usage.OutputTokens
 			totalReqs += outcome.Requests
-			_ = s.deps.BotRuns.SetFinished(settle, run.ID, "succeeded", totalIn, totalOut, totalReqs, cost(), "")
+			r.finish(settle, run, "succeeded", totalIn, totalOut, totalReqs, cost(), "")
 			return
 		}
 
 		pauses++
 		if pauses > maxBotPauseCycles {
-			_ = s.deps.BotRuns.SetFinished(settle, run.ID, "failed", totalIn, totalOut, totalReqs, cost(),
+			r.finish(settle, run, "failed", totalIn, totalOut, totalReqs, cost(),
 				"too many approval cycles")
 			return
 		}
@@ -547,7 +557,7 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 				if parent.Err() != nil {
 					return // shutdown; nothing to settle
 				}
-				_ = s.deps.BotRuns.SetFinished(settle, run.ID, "cancelled", totalIn, totalOut, totalReqs, cost(), "")
+				r.finish(settle, run, "cancelled", totalIn, totalOut, totalReqs, cost(), "")
 				return
 			}
 			// Woke with the channel unregistered: loop re-registers a
@@ -615,7 +625,15 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 		if release, resumeDenial = s.admit(runCtx, run.UserID, &spec); resumeDenial != nil {
 			release = noRelease
 			if parent.Err() == nil {
-				_ = s.deps.BotRuns.SetFinished(settle, run.ID, "failed", totalIn, totalOut, totalReqs, cost(), botDenialMessage(resumeDenial))
+				r.finish(settle, run, "failed", totalIn, totalOut, totalReqs, cost(), botDenialMessage(resumeDenial))
+			}
+			return
+		}
+		if bdenial := s.admitBot(runCtx, bot, &spec); bdenial != nil {
+			release()
+			release = noRelease
+			if parent.Err() == nil {
+				r.finish(settle, run, "failed", totalIn, totalOut, totalReqs, cost(), botDenialMessage(bdenial))
 			}
 			return
 		}
@@ -623,6 +641,38 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 			golem.DeferredResults{Approvals: resolutions}, sink, tools, spec)
 		s.observeRun(telemetry.AgentKindBot, runStart, outcome, err)
 	}
+}
+
+// finish settles the run's terminal status, then raises its notification.
+// Cancellations are the user's own doing and never notify.
+func (r *botRunner) finish(ctx context.Context, run *storage.BotRun, status string, inTok, outTok, reqs int, costMicros int64, runErr string) {
+	if err := r.s.deps.BotRuns.SetFinished(ctx, run.ID, status, inTok, outTok, reqs, costMicros, runErr); err != nil {
+		r.s.deps.Log.Error("finish bot run", "err", err, "run_id", run.ID)
+		return
+	}
+	if status != "cancelled" {
+		r.s.notifyRunFinished(ctx, *run, status, costMicros, runErr)
+	}
+}
+
+// retryOrFail gives a failed attempt its next chance: while the bot allows
+// more retries the run goes back to the queue behind an exponential
+// backoff (its usage accumulates on the row); otherwise it settles failed
+// and the failure alert goes out. Only the final outcome notifies.
+func (r *botRunner) retryOrFail(ctx context.Context, run *storage.BotRun, retriable bool, inTok, outTok, reqs int, costMicros int64, msg string) {
+	s := r.s
+	if retriable {
+		if bot := s.botFor(ctx, run.UserID, &run.BotID); bot != nil && run.Attempt < bot.MaxRetries {
+			delay := s.retryDelay(run.Attempt)
+			if err := s.deps.BotRuns.SetRetry(ctx, run.ID, run.Attempt+1, time.Now().Add(delay), inTok, outTok, reqs, costMicros, msg); err == nil {
+				s.deps.Log.Info("bot run retry scheduled", "run_id", run.ID, "attempt", run.Attempt+1, "delay", delay.String())
+				return
+			} else {
+				s.deps.Log.Error("schedule bot run retry", "err", err, "run_id", run.ID)
+			}
+		}
+	}
+	r.finish(ctx, run, "failed", inTok, outTok, reqs, costMicros, msg)
 }
 
 // settleFailure classifies a run error and finishes the row. A parent
@@ -644,7 +694,11 @@ func (r *botRunner) settleFailure(settle, parent context.Context, run *storage.B
 	if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
 		status, msg = "cancelled", ""
 	}
-	_ = s.deps.BotRuns.SetFinished(settle, run.ID, status, totalIn, totalOut, totalReqs, costMicros, msg)
+	if status == "failed" {
+		r.retryOrFail(settle, run, retriableBotRunError(spec, runErr), totalIn, totalOut, totalReqs, costMicros, msg)
+		return
+	}
+	r.finish(settle, run, status, totalIn, totalOut, totalReqs, costMicros, msg)
 }
 
 // persistBotFailure stores a failed/cancelled background run's partial
