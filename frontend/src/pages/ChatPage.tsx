@@ -60,6 +60,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { invalidateBudget } from "@/features/usage/useBudget";
 import { ParsedFileViewerDialog } from "@/features/documents/ParsedFileViewerDialog";
 import { useChatApps, extractAppConnectProviders, type ChatApp } from "@/features/chat/useChatApps";
 import { MentionMenu, MentionAppIcon } from "@/features/chat/MentionMenu";
@@ -367,6 +368,7 @@ export function ChatPage() {
   }, [selectedId]);
 
   const { messages, setMessages, status, send, retrySend, canRetry, edit, regenerate, continueRun, resolve, stop, reset, trace, pending, contextStatus, setContextStatus } = useChat(() => {
+    void invalidateBudget(queryClient);
     void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     const id = selectedIdRef.current;
     if (id !== null) void queryClient.invalidateQueries({ queryKey: ["conversation", id] });

@@ -3,6 +3,7 @@ package rag
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -33,6 +34,33 @@ type VectorStore interface {
 type ObjectUploader interface {
 	Put(ctx context.Context, key, contentType string, r io.Reader, size int64) error
 	Delete(ctx context.Context, key string) error
+}
+
+// ObjectStore is the object-store surface the pipeline needs: keep the
+// original upload, read it back for ingestion, drop it with the document.
+type ObjectStore interface {
+	ObjectUploader
+	Get(ctx context.Context, key string) (io.ReadSeekCloser, error)
+}
+
+// ErrObjectNotFound is what an ObjectStore.Get wraps when the key does not
+// exist. Ingestion treats it as permanent: retrying cannot bring the file back.
+var ErrObjectNotFound = errors.New("object not found")
+
+// PermanentError marks an ingestion failure that no retry can fix (a corrupt
+// file, an empty extraction, a missing original). The queue fails such a
+// document immediately instead of burning its attempts.
+type PermanentError struct{ Err error }
+
+func (e *PermanentError) Error() string { return e.Err.Error() }
+func (e *PermanentError) Unwrap() error { return e.Err }
+
+func permanent(err error) error { return &PermanentError{Err: err} }
+
+// IsPermanent reports whether err, or anything it wraps, is a PermanentError.
+func IsPermanent(err error) bool {
+	var pe *PermanentError
+	return errors.As(err, &pe)
 }
 
 const (
@@ -83,7 +111,7 @@ type EmbedUsage struct {
 type Service struct {
 	embed   *Embedder
 	vs      VectorStore
-	objects ObjectUploader
+	objects ObjectStore
 
 	ranker       *Ranker
 	searchCfg    SearchConfig
@@ -91,7 +119,7 @@ type Service struct {
 	chunkOverlap int
 }
 
-func NewService(embed *Embedder, vs VectorStore, objects ObjectUploader) *Service {
+func NewService(embed *Embedder, vs VectorStore, objects ObjectStore) *Service {
 	return &Service{
 		embed:        embed,
 		vs:           vs,
@@ -136,9 +164,39 @@ func (s *Service) IngestWithKey(ctx context.Context, key, userID, documentID, do
 	if err := s.objects.Put(ctx, key, contentType, bytes.NewReader(content), int64(len(content))); err != nil {
 		return 0, EmbedUsage{}, fmt.Errorf("store original: %w", err)
 	}
+	return s.index(ctx, key, userID, documentID, docTitle, mime, content)
+}
+
+// IngestStored indexes a document whose original is already in the object
+// store (the upload handler put it there before queueing the work), so a
+// retry never needs the upload bytes again. A missing original is permanent.
+func (s *Service) IngestStored(ctx context.Context, key, userID, documentID, docTitle, mime string) (int, EmbedUsage, error) {
+	obj, err := s.objects.Get(ctx, key)
+	if err != nil {
+		if errors.Is(err, ErrObjectNotFound) {
+			return 0, EmbedUsage{}, permanent(fmt.Errorf("original is missing from storage: %w", err))
+		}
+		return 0, EmbedUsage{}, fmt.Errorf("read original: %w", err)
+	}
+	defer obj.Close()
+	content, err := io.ReadAll(obj)
+	if err != nil {
+		if errors.Is(err, ErrObjectNotFound) {
+			return 0, EmbedUsage{}, permanent(fmt.Errorf("original is missing from storage: %w", err))
+		}
+		return 0, EmbedUsage{}, fmt.Errorf("read original: %w", err)
+	}
+	return s.index(ctx, key, userID, documentID, docTitle, mime, content)
+}
+
+// index is the shared extract → chunk → embed → upsert step. The usage is
+// returned even when a later step fails, because the embedding was already
+// paid for. Extraction failures are permanent; provider and index failures
+// are left retryable.
+func (s *Service) index(ctx context.Context, key, userID, documentID, docTitle, mime string, content []byte) (int, EmbedUsage, error) {
 	sections, err := ExtractSectionsWithFilename(mime, docTitle, bytes.NewReader(content))
 	if err != nil {
-		return 0, EmbedUsage{}, fmt.Errorf("extract text: %w", err)
+		return 0, EmbedUsage{}, permanent(fmt.Errorf("extract text: %w", err))
 	}
 	hasText := false
 	for _, sec := range sections {
@@ -148,30 +206,30 @@ func (s *Service) IngestWithKey(ctx context.Context, key, userID, documentID, do
 		}
 	}
 	if !hasText {
-		return 0, EmbedUsage{}, fmt.Errorf("no text extracted from %q", docTitle)
+		return 0, EmbedUsage{}, permanent(fmt.Errorf("no text extracted from %q", docTitle))
 	}
 	chunks := ChunkSections(documentID, docTitle, sections, s.chunkTarget, s.chunkOverlap)
 	if len(chunks) == 0 {
-		return 0, EmbedUsage{}, fmt.Errorf("no chunks produced from %q", docTitle)
+		return 0, EmbedUsage{}, permanent(fmt.Errorf("no chunks produced from %q", docTitle))
 	}
 	res, err := s.embed.EmbedDocuments(ctx, chunkTexts(chunks))
 	if err != nil {
 		return 0, EmbedUsage{}, fmt.Errorf("embed chunks: %w", err)
 	}
+	usage := embedUsage(res.Usage.InputTokens, strings.Join(chunkTexts(chunks), ""))
 	if err := s.vs.DeleteDocument(ctx, documentID); err != nil {
-		return 0, EmbedUsage{}, fmt.Errorf("clear stale vectors: %w", err)
+		return 0, usage, fmt.Errorf("clear stale vectors: %w", err)
 	}
 	if err := s.vs.UpsertChunks(ctx, userID, documentID, docTitle, chunks, res.Vectors); err != nil {
-		return 0, EmbedUsage{}, fmt.Errorf("index chunks: %w", err)
+		return 0, usage, fmt.Errorf("index chunks: %w", err)
 	}
 
-	// Cache the full parsed markdown in the object store (MinIO) in the same folder
+	// The parsed markdown is a best-effort cache: the content endpoint
+	// regenerates it on demand, so a failure here must not fail the document.
 	if parsedText, err := ExtractTextWithFilename(mime, docTitle, bytes.NewReader(content)); err == nil && parsedText != "" {
 		_ = s.objects.Put(ctx, ParsedObjectKey(key), "text/markdown", strings.NewReader(parsedText), int64(len(parsedText)))
 	}
-
-	total := strings.Join(chunkTexts(chunks), "")
-	return len(chunks), embedUsage(res.Usage.InputTokens, total), nil
+	return len(chunks), usage, nil
 }
 
 // Search embeds the query, over-retrieves hybrid candidates, widens each

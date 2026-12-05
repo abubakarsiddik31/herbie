@@ -49,6 +49,11 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	releaseBudget, ok := s.admitRun(w, ctx, userID, &spec)
+	if !ok {
+		return
+	}
+	defer releaseBudget()
 
 	var req struct {
 		Decisions []approvalDecision `json:"decisions"`

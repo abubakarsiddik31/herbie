@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   Square,
   Trash2,
+  RotateCw,
   Upload,
   X,
 } from "lucide-react";
@@ -62,6 +63,7 @@ import { useDeleteMessage } from "@/features/chat/useConversations";
 import { AppConnectCard } from "@/features/chat/AppConnectCard";
 import { extractAppConnectProviders } from "@/features/chat/useChatApps";
 import { ParsedFileViewerDialog } from "@/features/documents/ParsedFileViewerDialog";
+import { useRetryDocument } from "@/features/documents/useDocuments";
 import {
   useProject,
   useUploadProjectFile,
@@ -137,6 +139,7 @@ export function ProjectWorkspacePage() {
 
   const { data: projectData, isLoading: projectLoading, isError: projectError } = useProject(projectId ?? null);
   const uploadFile = useUploadProjectFile(projectId ?? null);
+  const retryDoc = useRetryDocument();
   const createProjectConv = useCreateProjectConversation(projectId ?? null);
 
   const [filesOpen, setFilesOpen] = useState(true);
@@ -295,7 +298,7 @@ export function ProjectWorkspacePage() {
     if (!files || files.length === 0) return;
     for (const f of Array.from(files)) {
       uploadFile.mutate(f, {
-        onSuccess: () => toast.success(`Uploaded ${f.name}`),
+        onSuccess: () => toast.success(`Uploaded ${f.name}, indexing in the background`),
         onError: (err) => toast.error(err instanceof Error ? err.message : `Failed to upload ${f.name}`),
       });
     }
@@ -988,7 +991,9 @@ export function ProjectWorkspacePage() {
                               "rounded-full px-1.5 py-0.2 font-medium",
                               f.status === "ready"
                                 ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                                : "bg-amber-500/10 text-amber-600"
+                                : f.status === "failed"
+                                  ? "bg-rose-500/10 text-rose-600"
+                                  : "bg-amber-500/10 text-amber-600"
                             )}
                           >
                             {f.status}
@@ -1014,6 +1019,18 @@ export function ProjectWorkspacePage() {
                         >
                           <Eye className="size-3" />
                         </Button>
+                        {f.status === "failed" && (
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            onClick={() => retryDoc.mutate(f.id)}
+                            className="text-muted-foreground hover:text-foreground"
+                            aria-label={`Retry ${f.filename}`}
+                            title={f.error ? `Failed: ${f.error}. Retry` : "Retry ingestion"}
+                          >
+                            <RotateCw className="size-3" />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon-xs"

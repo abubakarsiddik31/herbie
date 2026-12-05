@@ -308,6 +308,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	releaseBudget, ok := s.admitRun(w, ctx, userID, &spec)
+	if !ok {
+		return
+	}
+	defer releaseBudget()
 
 	// Auto-title from the first user message.
 	if n, err := s.deps.Convos.CountMessages(ctx, convID, userID); err == nil && n == 0 {
@@ -820,6 +825,8 @@ func (s *Server) userTools(ctx context.Context, userID string, ragEnabled bool, 
 	if s.deps.RagSearch != nil && ragEnabled {
 		hasDocs := true
 		if s.deps.Docs != nil {
+			// Any document in any scope enables the tools; search and list
+			// narrow to the conversation's scope themselves.
 			docs, err := s.deps.Docs.List(ctx, userID)
 			if err == nil && len(docs) == 0 {
 				hasDocs = false
@@ -1080,7 +1087,7 @@ func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
 			// whole library.
 			docs, err = s.deps.Docs.ListByProject(ctx, projectID, userID)
 		} else {
-			docs, err = s.deps.Docs.List(ctx, userID)
+			docs, err = s.deps.Docs.ListLibrary(ctx, userID)
 		}
 		if err != nil {
 			return nil, err
@@ -1213,13 +1220,21 @@ func (s *Server) searchDeps(userID, convID, projectID string, sources *[]rag.Sco
 	return func(ctx context.Context, query string, k int, docIDs []string) ([]rag.Scored, int, error) {
 		effectiveDocIDs := docIDs
 		var scope map[string]struct{}
-		if projectID != "" {
+		// A project chat searches only its project's documents; any other
+		// chat only the user's library. Neither falls back to the whole corpus.
+		if s.deps.Docs != nil || projectID != "" {
 			if s.deps.Docs == nil {
 				return nil, 0, fmt.Errorf("project document scope is unavailable")
 			}
-			ids, err := s.deps.Docs.ReadyIDsByProject(ctx, projectID, userID)
+			var ids []string
+			var err error
+			if projectID != "" {
+				ids, err = s.deps.Docs.ReadyIDsByProject(ctx, projectID, userID)
+			} else {
+				ids, err = s.deps.Docs.ReadyIDsLibrary(ctx, userID)
+			}
 			if err != nil {
-				return nil, 0, fmt.Errorf("list project documents: %w", err)
+				return nil, 0, fmt.Errorf("list scoped documents: %w", err)
 			}
 			scope = make(map[string]struct{}, len(ids))
 			for _, id := range ids {
@@ -1506,11 +1521,14 @@ func (s *Server) persistFailure(ctx context.Context, userID, convID string, spec
 	if clientGone {
 		return // client is gone; quiet stop for user-initiated cancels
 	}
-	stage := "model"
+	stage, message := "model", userMessage(runErr)
 	if runError != nil {
 		stage = string(runError.Stage)
 	}
-	_ = sink.event("error", map[string]string{"stage": stage, "message": userMessage(runErr)})
+	if budgetCutoff(spec, runErr) {
+		stage, message = "budget", budgetReachedMessage
+	}
+	_ = sink.event("error", map[string]string{"stage": stage, "message": message})
 	s.deps.Log.Error("chat run failed", "err", runErr)
 }
 

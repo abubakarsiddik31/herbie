@@ -22,6 +22,10 @@ describe("pollIntervalFor", () => {
     expect(pollIntervalFor([doc("ready"), doc("processing")])).toBe(2000);
   });
 
+  it("polls while a document is queued", () => {
+    expect(pollIntervalFor([doc("pending")])).toBe(2000);
+  });
+
   it("stops polling when all documents settle", () => {
     expect(pollIntervalFor([doc("ready"), doc("failed")])).toBe(false);
   });

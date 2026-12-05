@@ -285,3 +285,28 @@ func TestRunUsesSpecSystemPrompt(t *testing.T) {
 		t.Fatalf("custom system prompt not applied: %+v", got.Messages)
 	}
 }
+
+func TestUsageLimitTakesTheTighterTokenBound(t *testing.T) {
+	a := &Agent{limit: golem.UsageLimit{Requests: 25, TotalTokens: 300_000}}
+	for _, tc := range []struct {
+		name string
+		spec RunSpec
+		want int
+	}{
+		{"no ceiling keeps the hard stop", RunSpec{}, 300_000},
+		{"tighter ceiling wins", RunSpec{MaxTotalTokens: 1_000}, 1_000},
+		{"looser ceiling never raises the hard stop", RunSpec{MaxTotalTokens: 900_000}, 300_000},
+	} {
+		got := a.usageLimit(tc.spec)
+		if got.TotalTokens != tc.want || got.Requests != 25 {
+			t.Errorf("%s: limit = %+v, want total %d", tc.name, got, tc.want)
+		}
+	}
+	unbounded := &Agent{}
+	if got := unbounded.usageLimit(RunSpec{MaxTotalTokens: 500}); got.TotalTokens != 500 {
+		t.Errorf("ceiling on an unbounded agent = %d", got.TotalTokens)
+	}
+	if a.TokenCap() != 300_000 {
+		t.Errorf("TokenCap = %d", a.TokenCap())
+	}
+}

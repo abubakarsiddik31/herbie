@@ -733,6 +733,33 @@ func TestReadDocDepsRejectsOtherProject(t *testing.T) {
 	}
 }
 
+func TestSearchScopesLibraryChatAwayFromProjects(t *testing.T) {
+	p1 := "p-1"
+	docs := &fakeDocs{rows: []storage.Document{
+		{ID: "lib", UserID: "u-1", Status: "ready"},
+		{ID: "proj", UserID: "u-1", ProjectID: &p1, Status: "ready"},
+	}}
+	var got []string
+	srv := &Server{deps: ServerDeps{Docs: docs, RagSearch: func(_ context.Context, _, _ string, _ int, ids []string) ([]rag.Scored, rag.UsageReport, error) {
+		got = ids
+		return []rag.Scored{
+			{Chunk: rag.Chunk{DocumentID: "lib"}},
+			{Chunk: rag.Chunk{DocumentID: "proj"}},
+		}, rag.UsageReport{}, nil
+	}}}
+	var sources []rag.Scored
+	scored, _, err := srv.searchDeps("u-1", "c1", "", &sources)(context.Background(), "q", 5, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "lib" {
+		t.Fatalf("retrieval filter = %v, want [lib]", got)
+	}
+	if len(scored) != 1 || scored[0].Chunk.DocumentID != "lib" {
+		t.Fatalf("project chunk leaked into a library chat: %+v", scored)
+	}
+}
+
 func TestListDocsDepsProjectScope(t *testing.T) {
 	p1 := "p-1"
 	docs := &fakeDocs{rows: []storage.Document{
@@ -746,7 +773,8 @@ func TestListDocsDepsProjectScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 2 {
+	// A non-project chat sees only the library, never project files.
+	if len(all) != 1 || all[0].ID != "d1" {
 		t.Fatalf("unscoped docs: %+v", all)
 	}
 	p1docs, err := srv.listDocsDeps("u-1", p1)(ctx)
