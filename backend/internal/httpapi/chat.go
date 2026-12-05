@@ -475,7 +475,7 @@ func (s *Server) runTurn(ctx context.Context, userID, convID, projectID string, 
 		compKeepRecent = s.deps.Cfg.RAG.CompactionKeepRecent
 	}
 
-	breakdown := s.contextBreakdown(ctx, userID, spec, history, prompt, parts, tools)
+	breakdown := s.contextBreakdown(ctx, userID, projectID, spec, history, prompt, parts, tools)
 	_ = sink.event("meta", map[string]any{
 		"type":            "context",
 		"estimatedTokens": breakdown.TotalTokens,
@@ -693,7 +693,7 @@ func (s *Server) runSpecFor(ctx context.Context, conv storage.Conversation) chat
 		SystemPrompt: conv.SystemPrompt, RagEnabled: conv.RagEnabled,
 	}
 	if spec.Model == "" {
-		spec.Model = chat.DefaultModel(s.deps.ModelKeys).ID
+		spec.Model = chat.DefaultModel(s.modelKeys()).ID
 	}
 	// Precedence: conversation (or bot) > project > user > provider default.
 	if conv.ProjectID != nil && s.deps.Projects != nil {
@@ -708,14 +708,16 @@ func (s *Server) runSpecFor(ctx context.Context, conv storage.Conversation) chat
 	}
 	var prefix strings.Builder
 	if s.deps.Memories != nil {
-		if mems, err := s.deps.Memories.List(ctx, conv.UserID); err == nil && len(mems) > 0 {
-			prefix.WriteString("[User memory]\n")
-			for _, m := range mems {
-				prefix.WriteString("- ")
-				prefix.WriteString(m.Content)
+		pid := ""
+		if conv.ProjectID != nil {
+			pid = *conv.ProjectID
+		}
+		if mems, err := s.deps.Memories.ListActive(ctx, conv.UserID, pid); err == nil {
+			if block := memoryBlock(mems, memoryTokenBudget); block != "" {
+				prefix.WriteString("[User memory]\n")
+				prefix.WriteString(block)
 				prefix.WriteString("\n")
 			}
-			prefix.WriteString("\n")
 		}
 	}
 	if s.deps.Profiles != nil {
@@ -780,7 +782,7 @@ func (s *Server) saveMemoryFunc(userID string) func(ctx context.Context, fact st
 		return nil
 	}
 	return func(ctx context.Context, fact string) error {
-		_, err := s.deps.Memories.Create(ctx, userID, fact)
+		_, _, err := s.deps.Memories.Create(ctx, userID, storage.NewMemory{Content: fact, Source: "tool"})
 		return err
 	}
 }
@@ -1712,6 +1714,7 @@ func (s *Server) finishRun(ctx context.Context, userID, convID string, spec chat
 		"keepRecent":      compKeepRecent,
 	})
 	s.maybeAutotitle(userID, convID)
+	s.maybeCaptureMemories(userID, convID)
 }
 
 // fullHistory decodes every stored row.

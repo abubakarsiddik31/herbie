@@ -124,7 +124,7 @@ func (s *Server) validateModelID(id string) error {
 		return nil
 	}
 	if id == chat.AutoModelID {
-		if len(chat.Available(s.deps.ModelKeys)) == 0 {
+		if len(chat.Available(s.modelKeys())) == 0 {
 			return errors.New("auto model requires a configured provider")
 		}
 		return nil
@@ -133,7 +133,7 @@ func (s *Server) validateModelID(id string) error {
 	if !ok {
 		return errors.New("unknown model " + id)
 	}
-	if !chat.HasProvider(s.deps.ModelKeys, spec.Provider) {
+	if !chat.HasProvider(s.modelKeys(), spec.Provider) {
 		return errors.New("model " + id + " is not configured on this server")
 	}
 	return nil

@@ -53,3 +53,25 @@ func TestRememberToolNilHandler(t *testing.T) {
 		t.Fatalf("unexpected out: %s", out.Text)
 	}
 }
+
+func TestParseCapturedFacts(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int
+	}{
+		{`["likes tea", " lives in Oslo "]`, 2},
+		{"```json\n[\"a\"]\n```", 1},
+		{`[]`, 0},
+		{`not json`, 0},
+		{`["a","b","c","d"]`, 3},
+		{`["", "  "]`, 0},
+	}
+	for _, c := range cases {
+		if got := ParseCapturedFacts(c.in); len(got) != c.want {
+			t.Errorf("%q: got %v want %d", c.in, got, c.want)
+		}
+	}
+	if got := ParseCapturedFacts(`[" lives in Oslo "]`); got[0] != "lives in Oslo" {
+		t.Errorf("not trimmed: %q", got[0])
+	}
+}

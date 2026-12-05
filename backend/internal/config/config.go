@@ -35,6 +35,9 @@ type Config struct {
 	// TitleModel enables asynchronous conversation auto-titling; empty keeps
 	// the first-message heuristic title.
 	TitleModel string
+	// MemoryCaptureModel enables automatic memory capture: after each chat
+	// run this model proposes facts for the user to review. Empty disables it.
+	MemoryCaptureModel string
 
 	// AppURL is the public SPA origin used in emailed links (defaults to
 	// FrontendOrigin). EmailVerificationRequired gates password login on a
@@ -444,6 +447,7 @@ func Load() (Config, error) {
 		ChatInputRate:             inputRate,
 		ChatOutputRate:            outputRate,
 		TitleModel:                os.Getenv("TITLE_MODEL"),
+		MemoryCaptureModel:        os.Getenv("MEMORY_CAPTURE_MODEL"),
 		AllowUserProviderKeys:     envBool("ALLOW_USER_PROVIDER_KEYS", false),
 		AppURL:                    os.Getenv("APP_URL"),
 		SemanticSearchEnabled:     envBool("SEMANTIC_SEARCH_ENABLED", false),

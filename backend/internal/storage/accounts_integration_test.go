@@ -49,7 +49,7 @@ func TestAccountExportIncludesOwnedDataAndOmitsSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewMemories(pool).Create(ctx, user.ID, "remember this"); err != nil {
+	if _, _, err := NewMemories(pool).Create(ctx, user.ID, NewMemory{Content: "remember this"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewSavedPrompts(pool).Create(ctx, user.ID, "p", "body", 100); err != nil {

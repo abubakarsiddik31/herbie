@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "react-router";
 import { toast } from "sonner";
 import { ApiError, apiFetch } from "@/lib/api";
-import type { AdminUser, BudgetCaps } from "@/lib/types";
+import type { AdminUser, AdminUserUsageRow, BudgetCaps } from "@/lib/types";
 import { useAuth } from "@/stores/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,6 +39,30 @@ function errMsg(e: unknown) {
   return e instanceof ApiError ? e.message : "Request failed";
 }
 
+function UsagePanel({ userId }: { userId: string }) {
+  const { data, isLoading } = useQuery({
+    queryKey: ["admin", "usage", userId],
+    queryFn: () => apiFetch<{ totals: AdminUserUsageRow[] }>(`/api/admin/users/${userId}/usage?days=30`),
+  });
+  if (isLoading) return <p className="text-xs text-muted-foreground">Loading usage…</p>;
+  if (!data?.totals.length) return <p className="text-xs text-muted-foreground">No usage in the last 30 days.</p>;
+  return (
+    <table className="w-full text-xs">
+      <thead className="text-left text-muted-foreground">
+        <tr><th>Kind</th><th>Model</th><th>Requests</th><th>Tokens</th><th>Cost</th></tr>
+      </thead>
+      <tbody>
+        {data.totals.map((r) => (
+          <tr key={`${r.kind}:${r.model}`}>
+            <td>{r.kind}</td><td>{r.model}</td><td>{r.requests}</td>
+            <td>{(r.inputTokens + r.outputTokens).toLocaleString()}</td><td>${r.costUsd.toFixed(4)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function UserRow({ user, self }: { user: AdminUser; self: boolean }) {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<Draft>(toDraft(user.budget.limits));
@@ -56,6 +80,14 @@ function UserRow({ user, self }: { user: AdminUser; self: boolean }) {
     onError: (e) => toast.error(errMsg(e)),
   });
 
+  const [showUsage, setShowUsage] = useState(false);
+  const role = useMutation({
+    mutationFn: () =>
+      apiFetch(`/api/admin/users/${user.id}/role`, { method: "PATCH", json: { role: user.role === "admin" ? "user" : "admin" } }),
+    onSuccess: () => { toast.success("Role updated"); void done(); },
+    onError: (e) => toast.error(errMsg(e)),
+  });
+
   const locked = self || user.role === "admin";
   return (
     <li className="space-y-3 rounded-lg border p-4">
@@ -66,6 +98,19 @@ function UserRow({ user, self }: { user: AdminUser; self: boolean }) {
             {user.role} · {user.suspended ? "suspended" : "active"} · state {user.budget.state}
           </p>
         </div>
+        <div className="flex items-center gap-2">
+        <Button size="sm" variant="outline" onClick={() => setShowUsage((v) => !v)} aria-label={`Usage for ${user.email}`}>
+          {showUsage ? "Hide usage" : "Usage"}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={role.isPending || self}
+          onClick={() => role.mutate()}
+          aria-label={`${user.role === "admin" ? "Demote" : "Promote"} ${user.email}`}
+        >
+          {user.role === "admin" ? "Make user" : "Make admin"}
+        </Button>
         <Button
           size="sm"
           variant={user.suspended ? "outline" : "destructive"}
@@ -75,7 +120,9 @@ function UserRow({ user, self }: { user: AdminUser; self: boolean }) {
         >
           {user.suspended ? "Unsuspend" : "Suspend"}
         </Button>
+        </div>
       </div>
+      {showUsage && <UsagePanel userId={user.id} />}
       <form
         className="grid grid-cols-2 gap-3 md:grid-cols-4"
         onSubmit={(e) => { e.preventDefault(); save.mutate(); }}
