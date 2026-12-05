@@ -39,15 +39,18 @@ type ServerDeps struct {
 	// OAuth lists the configured social-login providers in display
 	// order. Empty = password auth only; the login UI hides the
 	// provider buttons.
-	OAuth            []*oauth.Provider
-	Vault            *vault.Vault
-	Audits           storage.AuditStore
-	Shares           ShareStore
-	Profiles         ProfileStore
-	Users            UserAdminStore
-	Memories         MemoryStore
-	Convos           ConvoStore
-	Prompts          PromptStore
+	OAuth    []*oauth.Provider
+	Vault    *vault.Vault
+	Audits   storage.AuditStore
+	Shares   ShareStore
+	Profiles ProfileStore
+	Users    UserAdminStore
+	Memories MemoryStore
+	Convos   ConvoStore
+	Prompts  PromptStore
+	// Skills is the skills library; nil = skills are off (API answers 503, no
+	// injection, no save_skill tool).
+	Skills           SkillStore
 	Msgs             MsgStore
 	Feedback         FeedbackStore
 	MessageSearch    MessageSearchStore
@@ -330,6 +333,10 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("POST /api/prompts", s.handleCreateSavedPrompt)
 	authed.HandleFunc("PATCH /api/prompts/{id}", s.handlePatchSavedPrompt)
 	authed.HandleFunc("DELETE /api/prompts/{id}", s.handleDeleteSavedPrompt)
+	authed.HandleFunc("GET /api/skills", s.handleListSkills)
+	authed.HandleFunc("POST /api/skills", s.handleCreateSkill)
+	authed.HandleFunc("PATCH /api/skills/{id}", s.handlePatchSkill)
+	authed.HandleFunc("DELETE /api/skills/{id}", s.handleDeleteSkill)
 	authed.HandleFunc("GET /api/tools", s.handleListTools)
 	s.privileged(authed, "POST /api/tools", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "create", BodyFields: true, ResultID: true}, http.HandlerFunc(s.handleCreateTool))
 	s.privileged(authed, "PATCH /api/tools/{id}", auditSpec{CallerType: "vault", Tool: "user_tool", Action: "update", PathValues: []string{"id"}, BodyFields: true}, http.HandlerFunc(s.handlePatchTool))

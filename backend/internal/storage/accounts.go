@@ -59,6 +59,9 @@ var exportTables = []struct {
 	{"savedPrompts", `SELECT row_to_json(t) FROM (
 		SELECT * FROM saved_prompts WHERE user_id = $1
 	) t`},
+	{"skills", `SELECT row_to_json(t) FROM (
+		SELECT * FROM skills WHERE user_id = $1
+	) t`},
 	{"bots", `SELECT row_to_json(t) FROM (
 		SELECT * FROM bots WHERE user_id = $1
 	) t`},
