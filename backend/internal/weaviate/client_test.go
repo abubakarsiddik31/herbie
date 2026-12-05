@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/abubakarsiddik31/golem-chatbot/internal/health"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 )
 
@@ -343,4 +345,45 @@ func TestExpandRange(t *testing.T) {
 	if len(got) != 2 || got[0].Content != "c1" || got[1].Content != "c2" {
 		t.Fatalf("range: %+v", got)
 	}
+}
+
+func TestReady(t *testing.T) {
+	t.Run("ok", func(t *testing.T) {
+		rec := &recorder{t: t}
+		rec.reply = func(_ int, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+		srv := rec.server()
+		defer srv.Close()
+		if err := New(srv.URL, 768, srv.Client()).Ready(context.Background()); err != nil {
+			t.Fatalf("Ready: %v", err)
+		}
+		if rec.methods[0] != "GET" || rec.paths[0] != "/v1/.well-known/ready" {
+			t.Fatalf("probe: %s %s", rec.methods[0], rec.paths[0])
+		}
+	})
+	t.Run("not ready reports only the status", func(t *testing.T) {
+		rec := &recorder{t: t}
+		rec.reply = func(_ int, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }
+		srv := rec.server()
+		defer srv.Close()
+		err := New(srv.URL, 768, srv.Client()).Ready(context.Background())
+		if err == nil || health.Kind(err) != "http_503" {
+			t.Fatalf("Ready = %v kind %q", err, health.Kind(err))
+		}
+		if strings.Contains(err.Error(), srv.URL) {
+			t.Fatalf("error leaks the url: %v", err)
+		}
+	})
+	t.Run("deadline bounds a hanging server", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+		defer srv.Close()
+		defer close(release)
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err := New(srv.URL, 768, srv.Client()).Ready(ctx)
+		if health.Kind(err) != "timeout" || time.Since(start) > 2*time.Second {
+			t.Fatalf("Ready = %v kind %q after %s", err, health.Kind(err), time.Since(start))
+		}
+	})
 }

@@ -8,13 +8,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/abubakarsiddik31/golem-chatbot/internal/reqid"
 )
 
 type ToolAuditLog struct {
 	ID            string    `json:"id"`
 	UserID        string    `json:"userId"`
-	CallerType    string    `json:"callerType"` // chat_agent, workflow, manual, webhook
-	CallerID      string    `json:"callerId"`   // conversation_id or workflow_id
+	CallerType    string    `json:"callerType"` // chat_agent, workflow, manual, webhook, admin, account, security, share, vault
+	CallerID      string    `json:"callerId"`   // conversation_id, workflow_id or the acting user
 	ToolName      string    `json:"toolName"`
 	Action        string    `json:"action"` // execute, approval_granted, approval_rejected, oauth_connect
 	InputSummary  string    `json:"inputSummary"`
@@ -23,6 +25,7 @@ type ToolAuditLog struct {
 	Error         *string   `json:"error,omitempty"`
 	DurationMs    int64     `json:"durationMs"`
 	CreatedAt     time.Time `json:"createdAt"`
+	RequestID     string    `json:"requestId"`
 }
 
 type AuditStore interface {
@@ -39,14 +42,14 @@ func NewAudits(pool *pgxpool.Pool) *Audits {
 	return &Audits{pool: pool}
 }
 
-const auditColumns = `id, user_id::text, caller_type, caller_id, tool_name, action,
-	input_summary, output_summary, status, error, duration_ms, created_at`
+const auditColumns = `id, COALESCE(user_id::text, ''), caller_type, caller_id, tool_name, action,
+	input_summary, output_summary, status, error, duration_ms, created_at, request_id`
 
 func scanToolAuditLog(row pgx.Row) (ToolAuditLog, error) {
 	var l ToolAuditLog
 	err := row.Scan(
 		&l.ID, &l.UserID, &l.CallerType, &l.CallerID, &l.ToolName, &l.Action,
-		&l.InputSummary, &l.OutputSummary, &l.Status, &l.Error, &l.DurationMs, &l.CreatedAt,
+		&l.InputSummary, &l.OutputSummary, &l.Status, &l.Error, &l.DurationMs, &l.CreatedAt, &l.RequestID,
 	)
 	return l, err
 }
@@ -61,6 +64,9 @@ func (a *Audits) RecordToolAudit(ctx context.Context, log ToolAuditLog) error {
 	if log.CreatedAt.IsZero() {
 		log.CreatedAt = time.Now()
 	}
+	if log.RequestID == "" {
+		log.RequestID = reqid.From(ctx)
+	}
 	if len(log.InputSummary) > 2000 {
 		log.InputSummary = log.InputSummary[:2000]
 	}
@@ -69,10 +75,10 @@ func (a *Audits) RecordToolAudit(ctx context.Context, log ToolAuditLog) error {
 	}
 
 	_, err := a.pool.Exec(ctx,
-		`INSERT INTO tool_audit_logs (id, user_id, caller_type, caller_id, tool_name, action, input_summary, output_summary, status, error, duration_ms, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		`INSERT INTO tool_audit_logs (id, user_id, caller_type, caller_id, tool_name, action, input_summary, output_summary, status, error, duration_ms, created_at, request_id)
+		 VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		log.ID, log.UserID, log.CallerType, log.CallerID, log.ToolName, log.Action,
-		log.InputSummary, log.OutputSummary, log.Status, log.Error, log.DurationMs, log.CreatedAt,
+		log.InputSummary, log.OutputSummary, log.Status, log.Error, log.DurationMs, log.CreatedAt, log.RequestID,
 	)
 	if err != nil {
 		return fmt.Errorf("record tool audit log: %w", err)

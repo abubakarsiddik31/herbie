@@ -216,3 +216,50 @@ with no SQL statement, or is missing from `atlas.sum`.
 - Before releasing a risky migration, rehearse it: restore the latest backup
   into a throwaway database (`scripts/restore.sh ... --target-url`), point a local
   server at it and run `server migrate`.
+
+## OCR for scanned PDFs
+
+Scanned PDFs (pages that are images with no text layer) are indexed only when OCR is
+configured. Set `OCR_MODEL` to a vision-capable model from the catalog (for example
+`gemini-2.5-flash`); the page images are sent to that provider, so it is **off by default**.
+No extra binary is needed.
+
+- OCR off: a PDF with no readable text fails permanently with
+  `... is a scanned PDF (N pages without a text layer) and OCR is unavailable: set OCR_MODEL ...`
+  (visible on the document in the UI). Mixed PDFs index their text pages and skip the scans.
+  After setting `OCR_MODEL`, use **Retry** on the failed document.
+- OCR on: each scanned page is transcribed to Markdown, chunked with its page number, and cached
+  in `pages.json` next to the original in object storage (OCR is paid per page, so it is never
+  re-run for previews). Spend is recorded in the usage ledger as kind `ocr`.
+- Citations with a page number open a page preview (`GET /api/documents/{id}/pages/{n}`);
+  OCR'd pages are badged. Documents indexed before this feature fall back to re-reading the
+  text layer of the original.
+
+## Bot retries, budgets and notifications
+
+Always-on bots run unattended, so each bot carries its own operating policy
+(edit it in the bot form under "Unattended runs"):
+
+- **Retries** — up to `maxRetries` (0–5, default 2) automatic retries of a
+  failed run. The run goes back to `queued` with `retry_at` set and is not
+  claimed until the backoff elapses: `BOT_RETRY_BASE_SECONDS` (30) doubling
+  per retry, capped at `BOT_RETRY_MAX_SECONDS` (600). Budget stops, the
+  per-run token hard stop and user cancels are never retried. Only the final
+  outcome raises a notification; failed attempts' usage accumulates on the run.
+- **Per-bot budgets** — optional daily/monthly USD caps over the bot's own
+  runs (UTC windows, settled runs only). They stack with the per-user caps
+  from the budget feature: a reached cap fails the run with
+  `bot_budget_exceeded` before any model call, and the remaining headroom also
+  tightens that run's token ceiling. Concurrent in-flight runs of one bot can
+  overshoot by up to their own ceilings.
+- **Notifications** — `notifyOn` is `failure` (default; failed runs and budget
+  stops), `always`, or `none`. Each run yields one inbox entry (`GET
+  /api/bot-notifications`, `POST /api/bot-notifications/read`), plus optional
+  email (needs `SMTP_*`; otherwise the log mailer suppresses it) and a JSON
+  webhook (also Slack/Discord-compatible via `text`/`content`). Webhook
+  destinations are checked when saved and again at dial time (private
+  addresses blocked unless `TOOL_ALLOW_PRIVATE_HOSTS=true`). Email/webhook
+  delivery is best-effort and never affects the run's status.
+
+The migration adds columns to `bots` and `bot_runs` and a `bot_notifications`
+table; rolling back the code leaves them unused but harmless.

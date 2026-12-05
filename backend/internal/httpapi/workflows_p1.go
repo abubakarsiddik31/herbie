@@ -10,10 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/workflow"
-	"github.com/abubakarsiddik31/golem/model"
 )
 
 const (
@@ -58,10 +56,7 @@ func (s *Server) workflowEnv(userID string) *workflow.ExecutionEnvironment {
 		HTTPClient:        workflow.NewSafeHTTPClient(s.deps.Cfg.ToolAllowPrivateHosts, 30*time.Second),
 		AllowPrivateHosts: s.deps.Cfg.ToolAllowPrivateHosts,
 		UserID:            userID,
-		ModelResolver: func(modelName string) (model.StreamingModel, error) {
-			reg := chat.NewModelRegistry(s.deps.ModelKeys)
-			return reg.Resolve(chat.RunSpec{Model: modelName})
-		},
+		ModelResolver:     s.meteredResolver(userID, true),
 	}
 }
 

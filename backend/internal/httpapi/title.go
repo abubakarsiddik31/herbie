@@ -85,6 +85,9 @@ func (s *Server) autotitle(userID, convID string) {
 		return
 	}
 
+	if s.budgetBlocked(ctx, userID) {
+		return
+	}
 	title, usage, err := s.deps.Titles.Generate(ctx, input)
 	if err != nil {
 		s.deps.Log.Warn("auto title failed", "err", err, "conv_id", convID)

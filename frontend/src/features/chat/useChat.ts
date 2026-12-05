@@ -1,6 +1,8 @@
 import { useCallback, useRef, useState } from "react";
 import { BASE, ApiError, apiFetch, tryRefresh } from "@/lib/api";
+import { toast } from "sonner";
 import { parseSSE } from "@/lib/sse";
+import { budgetToastMessage } from "@/features/usage/budget";
 import { useAuth } from "@/stores/auth";
 import type { ChatMessage, PendingApproval, Source } from "@/lib/types";
 
@@ -66,6 +68,9 @@ interface MetaPayload {
   exact?: boolean;
   requested?: string;
   used?: string;
+  completed?: number;
+  total?: number;
+  message?: string;
 }
 interface SourcesPayload { sources: Source[] }
 
@@ -140,6 +145,12 @@ export function useChat(onDone?: () => void) {
           }));
         } else if (meta.type === "tool_start") {
           setTrace((t) => [...t, `${toolLabel(meta.name)}…`]);
+        } else if (meta.type === "tool_progress") {
+          const frac = meta.total ? `${meta.completed ?? 0}/${meta.total}` : `${meta.completed ?? 0}`;
+          const line = `${toolLabel(meta.name)} · ${frac}${meta.message ? ` · ${meta.message}` : ""}`;
+          // Progress ticks replace the previous tick of the same tool so a
+          // chatty server does not flood the trace.
+          setTrace((t) => (t.length > 0 && t[t.length - 1].startsWith(`${toolLabel(meta.name)} · `) ? [...t.slice(0, -1), line] : [...t, line]));
         } else if (meta.type === "tool_end") {
           setTrace((t) => [...t, `${meta.name} ${meta.ok === false ? "failed" : "finished"}`]);
         } else if (meta.type === "fallback") {
@@ -192,6 +203,7 @@ export function useChat(onDone?: () => void) {
         }
       } else if (frame.event === "error") {
         hadError = true;
+        if (payload.stage === "budget") toast.error("You've reached your usage budget. Check Usage for when it resets.");
         setMessages((m) => m.map((msg) => msg.id === assistantId
           ? { ...msg, streaming: false, error: payload.message, truncated: received } : msg));
       }
@@ -222,12 +234,17 @@ export function useChat(onDone?: () => void) {
       // Surface API errors (e.g. 409 approval_pending) with their message.
       let message = `stream failed (${res.status})`;
       let code = "error";
+      let details: Record<string, unknown> = {};
       try {
-        const errBody = (await res.json()) as { error?: { code?: string; message: string } };
-        if (errBody.error?.message) message = errBody.error.message;
-        if (errBody.error?.code) code = errBody.error.code;
+        const errBody = (await res.json()) as { error?: { code?: string; message: string } & Record<string, unknown> };
+        if (errBody.error) {
+          const { code: c, message: m, ...extra } = errBody.error;
+          if (m) message = m;
+          if (c) code = c;
+          details = extra;
+        }
       } catch { /* non-JSON error body */ }
-      throw new ApiError(res.status, code, message);
+      throw new ApiError(res.status, code, message, details);
     }
     return res;
   }, []);
@@ -253,6 +270,10 @@ export function useChat(onDone?: () => void) {
             ? { ...msg, streaming: false, error: (err as Error).message }
             : msg));
           setStatus("error");
+        }
+        if (err instanceof ApiError) {
+          const text = budgetToastMessage(err.code, err.details);
+          if (text) toast.error(text);
         }
         // A duplicate is already stored; the send path handles its refetch.
         if (!(err instanceof ApiError && err.code === "duplicate_send")) {

@@ -124,7 +124,7 @@ func (s *Server) validateModelID(id string) error {
 		return nil
 	}
 	if id == chat.AutoModelID {
-		if len(chat.Available(s.deps.ModelKeys)) == 0 {
+		if len(chat.Available(s.modelKeys())) == 0 {
 			return errors.New("auto model requires a configured provider")
 		}
 		return nil
@@ -133,7 +133,7 @@ func (s *Server) validateModelID(id string) error {
 	if !ok {
 		return errors.New("unknown model " + id)
 	}
-	if !chat.HasProvider(s.deps.ModelKeys, spec.Provider) {
+	if !chat.HasProvider(s.modelKeys(), spec.Provider) {
 		return errors.New("model " + id + " is not configured on this server")
 	}
 	return nil
@@ -678,6 +678,7 @@ func (s *Server) handleArchiveConversation(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFrom(r.Context())
+	s.purgeConversationDocs(r.Context(), r.PathValue("id"), userID)
 	if err := s.deps.Convos.Delete(r.Context(), r.PathValue("id"), userID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "conversation not found")

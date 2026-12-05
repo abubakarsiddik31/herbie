@@ -415,13 +415,13 @@ func TestRunTurnCompactsHotHistory(t *testing.T) {
 		t.Fatal("agent never called the model")
 	}
 	got := reqs[0].Messages
-	// 4 recent history messages + the fresh prompt + the system
-	// instructions carrying the compacted summary.
-	if len(got) != 6 {
-		t.Fatalf("model saw %d messages, want 6 (system + 4 recent + prompt)", len(got))
+	// System instructions + 4 recent history messages + the summary as a
+	// user-role prompt-context message + the fresh prompt.
+	if len(got) != 7 {
+		t.Fatalf("model saw %d messages, want 7 (system + 4 recent + summary + prompt)", len(got))
 	}
-	if got[0].Role != model.RoleSystem || !strings.Contains(got[0].Content, "SUMMARY") {
-		t.Fatalf("summary missing from instructions: %.100q", got[0].Content)
+	if got[0].Role != model.RoleSystem || strings.Contains(got[0].Content, "SUMMARY") {
+		t.Fatalf("summary must not ride the instructions: %.100q", got[0].Content)
 	}
 	if !strings.Contains(got[0].Content, "helpful assistant") {
 		t.Fatalf("compaction dropped the default persona: %.100q", got[0].Content)
@@ -429,8 +429,11 @@ func TestRunTurnCompactsHotHistory(t *testing.T) {
 	if !strings.Contains(got[1].Content, "message 8.") {
 		t.Fatalf("stale history not trimmed: %.60q", got[1].Content)
 	}
-	if got[5].Content != "continue please" {
-		t.Fatalf("fresh prompt missing: %.60q", got[5].Content)
+	if got[5].Role != model.RoleUser || !strings.Contains(got[5].Content, "SUMMARY") {
+		t.Fatalf("summary missing from prompt context: %.100q", got[5].Content)
+	}
+	if got[6].Content != "continue please" {
+		t.Fatalf("fresh prompt missing: %.60q", got[6].Content)
 	}
 
 	var e storage.UsageEvent
@@ -566,7 +569,7 @@ func TestReadDocDepsScopingAndPaging(t *testing.T) {
 	srv := &Server{deps: ServerDeps{Docs: docs, Vectors: vecs}}
 
 	var sources []rag.Scored
-	fn := srv.readDocDeps("u-1", "", &sources)
+	fn := srv.readDocDeps("u-1", "", "", &sources)
 	if fn == nil {
 		t.Fatal("readDocDeps should not be nil")
 	}
@@ -714,7 +717,7 @@ func TestReadDocDepsRejectsOtherProject(t *testing.T) {
 	}}
 	srv := &Server{deps: ServerDeps{Docs: docs, Vectors: vecs}}
 	var sources []rag.Scored
-	fn := srv.readDocDeps("u-1", p1, &sources)
+	fn := srv.readDocDeps("u-1", p1, "", &sources)
 
 	for _, id := range []string{"d2", "d3"} {
 		if _, err := fn(context.Background(), id, 0, 1); err == nil {
@@ -733,6 +736,33 @@ func TestReadDocDepsRejectsOtherProject(t *testing.T) {
 	}
 }
 
+func TestSearchScopesLibraryChatAwayFromProjects(t *testing.T) {
+	p1 := "p-1"
+	docs := &fakeDocs{rows: []storage.Document{
+		{ID: "lib", UserID: "u-1", Status: "ready"},
+		{ID: "proj", UserID: "u-1", ProjectID: &p1, Status: "ready"},
+	}}
+	var got []string
+	srv := &Server{deps: ServerDeps{Docs: docs, RagSearch: func(_ context.Context, _, _ string, _ int, ids []string) ([]rag.Scored, rag.UsageReport, error) {
+		got = ids
+		return []rag.Scored{
+			{Chunk: rag.Chunk{DocumentID: "lib"}},
+			{Chunk: rag.Chunk{DocumentID: "proj"}},
+		}, rag.UsageReport{}, nil
+	}}}
+	var sources []rag.Scored
+	scored, _, err := srv.searchDeps("u-1", "c1", "", &sources)(context.Background(), "q", 5, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "lib" {
+		t.Fatalf("retrieval filter = %v, want [lib]", got)
+	}
+	if len(scored) != 1 || scored[0].Chunk.DocumentID != "lib" {
+		t.Fatalf("project chunk leaked into a library chat: %+v", scored)
+	}
+}
+
 func TestListDocsDepsProjectScope(t *testing.T) {
 	p1 := "p-1"
 	docs := &fakeDocs{rows: []storage.Document{
@@ -746,7 +776,8 @@ func TestListDocsDepsProjectScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 2 {
+	// A non-project chat sees only the library, never project files.
+	if len(all) != 1 || all[0].ID != "d1" {
 		t.Fatalf("unscoped docs: %+v", all)
 	}
 	p1docs, err := srv.listDocsDeps("u-1", p1)(ctx)

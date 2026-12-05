@@ -15,7 +15,6 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/chat"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/workflow"
-	"github.com/abubakarsiddik31/golem/model"
 	"github.com/abubakarsiddik31/golem/tool"
 	"github.com/google/uuid"
 )
@@ -427,6 +426,11 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if denial := s.budgetDenialFor(r.Context(), userID); denial != nil {
+		writeBudgetDenial(w, denial)
+		return
+	}
+
 	var req struct {
 		Input  any  `json:"input"`
 		Stream bool `json:"stream"`
@@ -451,10 +455,7 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 		HTTPClient:        safeClient,
 		AllowPrivateHosts: s.deps.Cfg.ToolAllowPrivateHosts,
 		UserID:            userID,
-		ModelResolver: func(modelName string) (model.StreamingModel, error) {
-			reg := chat.NewModelRegistry(s.deps.ModelKeys)
-			return reg.Resolve(chat.RunSpec{Model: modelName})
-		},
+		ModelResolver:     s.meteredResolver(userID, true),
 	}
 
 	engine := workflow.NewEngine(nil)
@@ -752,6 +753,14 @@ func (s *Server) handlePublicWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A suspended owner or an exhausted budget refuses the trigger before any
+	// run record exists; this sits after the secret check so unauthenticated
+	// callers learn nothing about the owner's account state.
+	if denial := s.budgetDenialFor(r.Context(), wf.UserID); denial != nil {
+		writeBudgetDenial(w, denial)
+		return
+	}
+
 	// Capture headers
 	reqHeaders := map[string]string{}
 	for k := range r.Header {
@@ -800,10 +809,7 @@ func (s *Server) handlePublicWebhook(w http.ResponseWriter, r *http.Request) {
 		HTTPClient:        safeClient,
 		AllowPrivateHosts: s.deps.Cfg.ToolAllowPrivateHosts,
 		UserID:            wf.UserID,
-		ModelResolver: func(modelName string) (model.StreamingModel, error) {
-			reg := chat.NewModelRegistry(s.deps.ModelKeys)
-			return reg.Resolve(chat.RunSpec{Model: modelName})
-		},
+		ModelResolver:     s.meteredResolver(wf.UserID, true),
 	}
 
 	engine := workflow.NewEngine(nil)
@@ -941,10 +947,7 @@ func (s *Server) workflowTools(ctx context.Context, userID string) ([]tool.Tool[
 					HTTPClient:        safeClient,
 					AllowPrivateHosts: s.deps.Cfg.ToolAllowPrivateHosts,
 					UserID:            flow.UserID,
-					ModelResolver: func(modelName string) (model.StreamingModel, error) {
-						reg := chat.NewModelRegistry(s.deps.ModelKeys)
-						return reg.Resolve(chat.RunSpec{Model: modelName})
-					},
+					ModelResolver:     s.meteredResolver(flow.UserID, false),
 				}
 				engine := workflow.NewEngine(nil)
 				runRes, rerr := engine.Execute(ctx, nodes, edges, workflow.RunOptions{

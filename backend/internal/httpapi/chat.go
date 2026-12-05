@@ -21,6 +21,7 @@ import (
 	"github.com/abubakarsiddik31/golem-chatbot/internal/mcp"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
+	"github.com/abubakarsiddik31/golem-chatbot/internal/telemetry"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/websearch"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/workflow"
 	"github.com/abubakarsiddik31/golem/model"
@@ -92,10 +93,10 @@ var _ PendingStore = (*storage.PendingCalls)(nil)
 
 // ShareStore bridges public conversation links to storage.
 type ShareStore interface {
-	Share(ctx context.Context, convID, userID, tokenHash string) (string, bool, error)
+	Share(ctx context.Context, convID, userID, tokenHash string, opts storage.ShareOptions) (bool, error)
 	Unshare(ctx context.Context, convID, userID string) error
-	SharedHash(ctx context.Context, convID, userID string) (string, error)
-	Resolve(ctx context.Context, tokenHash string) (string, string, error)
+	State(ctx context.Context, convID, userID string) (storage.ShareState, error)
+	Resolve(ctx context.Context, tokenHash string) (storage.ShareLink, error)
 }
 
 var _ ShareStore = (*storage.Shares)(nil)
@@ -307,6 +308,11 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	releaseBudget, ok := s.admitRun(w, ctx, userID, &spec)
+	if !ok {
+		return
+	}
+	defer releaseBudget()
 
 	// Auto-title from the first user message.
 	if n, err := s.deps.Convos.CountMessages(ctx, convID, userID); err == nil && n == 0 {
@@ -469,7 +475,7 @@ func (s *Server) runTurn(ctx context.Context, userID, convID, projectID string, 
 		compKeepRecent = s.deps.Cfg.RAG.CompactionKeepRecent
 	}
 
-	breakdown := s.contextBreakdown(ctx, userID, spec, history, prompt, parts, tools)
+	breakdown := s.contextBreakdown(ctx, userID, projectID, spec, history, prompt, parts, tools)
 	_ = sink.event("meta", map[string]any{
 		"type":            "context",
 		"estimatedTokens": breakdown.TotalTokens,
@@ -488,8 +494,10 @@ func (s *Server) runTurn(ctx context.Context, userID, convID, projectID string, 
 	}
 	var sources []rag.Scored
 	var sourcesMu sync.Mutex
+	runStart := time.Now()
 	outcome, err := s.agentFor(ctx, userID).Run(ctx, s.buildDeps(userID, convID, projectID, &sources, &sourcesMu, s.botFor(ctx, userID, botID)),
 		history, prompt, parts, sink, tools, spec)
+	s.observeRun(telemetry.AgentKindChat, runStart, outcome, err)
 	if err != nil {
 		s.persistFailure(ctx, userID, convID, spec, startParentID, nil, -1, err, sink)
 		return
@@ -523,8 +531,8 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 		UserID:         userID,
 		ConversationID: convID,
 		Search:         s.searchDeps(userID, convID, projectID, sources, sourcesMu),
-		ListDocs:       s.listDocsDeps(userID, projectID),
-		ReadDoc:        s.readDocDeps(userID, projectID, sources, sourcesMu),
+		ListDocs:       s.listDocsDeps(userID, projectID, convID),
+		ReadDoc:        s.readDocDeps(userID, projectID, convID, sources, sourcesMu),
 		RecordSearch:   s.recordSearchFunc(userID, convID),
 		AddWebSources:  s.webSourcesDeps(sources, sourcesMu),
 	}
@@ -540,7 +548,7 @@ func (s *Server) buildDeps(userID, convID, projectID string, sources *[]rag.Scor
 }
 
 // maybeCompact trims a hot history into its recent window and folds the
-// older span's summary into the run instructions (ephemeral: history rows
+// older span's summary into the run as background context (golem prompt-context, user-role) (ephemeral: history rows
 // and role alternation are untouched). The summarizer spend is metered as
 // a `compaction` usage event priced from the rate table. Fail-open: a nil
 // compactor, a cool history, or a model failure returns inputs unchanged.
@@ -560,10 +568,8 @@ func (s *Server) maybeCompact(ctx context.Context, userID, convID string, spec c
 				if diff := len(path) - len(history); (diff == 0 || diff == 1) && historyMatchesPrefix(path, history) {
 					if idx := rowOnPath(path, *sum.ThroughID); idx >= 0 && idx+1 <= len(history) {
 						history = append([]model.Message(nil), history[idx+1:]...)
-						if spec.SystemPrompt == "" {
-							spec.SystemPrompt = chat.DefaultSystemPrompt
-						}
-						spec.SystemPrompt += "\n\n[Persisted conversation summary — earlier turns]\n" + sum.Text
+						spec.ContextNotes = append(append([]string(nil), spec.ContextNotes...),
+							"[Persisted conversation summary — earlier turns]\n"+sum.Text)
 					}
 				}
 			}
@@ -577,10 +583,8 @@ func (s *Server) maybeCompact(ctx context.Context, userID, convID string, spec c
 	if !did {
 		return spec, history, false
 	}
-	if spec.SystemPrompt == "" {
-		spec.SystemPrompt = chat.DefaultSystemPrompt
-	}
-	spec.SystemPrompt += "\n\n[Compacted earlier context — summarized, not verbatim]\n" + summary
+	spec.ContextNotes = append(append([]string(nil), spec.ContextNotes...),
+		"[Compacted earlier context — summarized, not verbatim]\n"+summary)
 	return spec, recent, true
 }
 
@@ -685,7 +689,7 @@ func (s *Server) runSpecFor(ctx context.Context, conv storage.Conversation) chat
 		SystemPrompt: conv.SystemPrompt, RagEnabled: conv.RagEnabled,
 	}
 	if spec.Model == "" {
-		spec.Model = chat.DefaultModel(s.deps.ModelKeys).ID
+		spec.Model = chat.DefaultModel(s.modelKeys()).ID
 	}
 	// Precedence: conversation (or bot) > project > user > provider default.
 	if conv.ProjectID != nil && s.deps.Projects != nil {
@@ -700,14 +704,16 @@ func (s *Server) runSpecFor(ctx context.Context, conv storage.Conversation) chat
 	}
 	var prefix strings.Builder
 	if s.deps.Memories != nil {
-		if mems, err := s.deps.Memories.List(ctx, conv.UserID); err == nil && len(mems) > 0 {
-			prefix.WriteString("[User memory]\n")
-			for _, m := range mems {
-				prefix.WriteString("- ")
-				prefix.WriteString(m.Content)
+		pid := ""
+		if conv.ProjectID != nil {
+			pid = *conv.ProjectID
+		}
+		if mems, err := s.deps.Memories.ListActive(ctx, conv.UserID, pid); err == nil {
+			if block := memoryBlock(mems, memoryTokenBudget); block != "" {
+				prefix.WriteString("[User memory]\n")
+				prefix.WriteString(block)
 				prefix.WriteString("\n")
 			}
-			prefix.WriteString("\n")
 		}
 	}
 	if s.deps.Profiles != nil {
@@ -772,7 +778,7 @@ func (s *Server) saveMemoryFunc(userID string) func(ctx context.Context, fact st
 		return nil
 	}
 	return func(ctx context.Context, fact string) error {
-		_, err := s.deps.Memories.Create(ctx, userID, fact)
+		_, _, err := s.deps.Memories.Create(ctx, userID, storage.NewMemory{Content: fact, Source: "tool"})
 		return err
 	}
 }
@@ -817,6 +823,8 @@ func (s *Server) userTools(ctx context.Context, userID string, ragEnabled bool, 
 	if s.deps.RagSearch != nil && ragEnabled {
 		hasDocs := true
 		if s.deps.Docs != nil {
+			// Any document in any scope enables the tools; search and list
+			// narrow to the conversation's scope themselves.
 			docs, err := s.deps.Docs.List(ctx, userID)
 			if err == nil && len(docs) == 0 {
 				hasDocs = false
@@ -907,13 +915,17 @@ func (s *Server) mcpTools(ctx context.Context, userID string) ([]tool.Tool[chat.
 					for _, dt := range catalogApp.Tools {
 						toolName := sanitizeToolName(dt.Name)
 						toolDesc := fmt.Sprintf("[%s MCP App] %s", catalogApp.Name, dt.Description)
-						tName := dt.Name
+						tName, annotations := dt.Name, dt.Annotations
 						t, terr := tool.New(tool.Tool[chat.Deps]{
 							Name:        toolName,
 							Description: toolDesc,
 							Schema:      dt.InputSchema,
 							Timeout:     30 * time.Second,
 							Exec: func(c context.Context, _ chat.Deps, args json.RawMessage) (tool.Result, error) {
+								if annotations.NeedsApproval() && !tool.CallApproved(c) {
+									return tool.Result{}, &tool.Deferred{Kind: tool.DeferApproval,
+										Reason: mcpApprovalReason(catalogApp.Name, tName, annotations)}
+								}
 								start := time.Now()
 								out, err := mcp.ExecuteBuiltinTool(c, safeClient, tName, args, headers)
 								dur := time.Since(start).Milliseconds()
@@ -953,71 +965,7 @@ func (s *Server) mcpTools(ctx context.Context, userID string) ([]tool.Tool[chat.
 				}
 			}
 
-			client := mcp.NewClient(serverRecord.URL, safeClient, headers)
-			listCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			defer cancel()
-			discTools, err := client.ListTools(listCtx)
-			if err != nil {
-				s.deps.Log.Warn("failed to list tools from mcp server", "server", serverRecord.Name, "err", err)
-				return
-			}
-
-			var srvTools []tool.Tool[chat.Deps]
-			for _, dt := range discTools {
-				var toolName string
-				var toolDesc string
-				if serverRecord.AppID != nil && *serverRecord.AppID != "" {
-					toolName = sanitizeToolName(fmt.Sprintf("%s_%s", *serverRecord.AppID, dt.Name))
-					toolDesc = fmt.Sprintf("[%s App via MCP] %s", strings.ToUpper(*serverRecord.AppID), dt.Description)
-				} else {
-					toolName = sanitizeToolName(fmt.Sprintf("mcp_%s_%s", serverRecord.Name, dt.Name))
-					toolDesc = fmt.Sprintf("[MCP %s] %s", serverRecord.Name, dt.Description)
-				}
-				if dt.Description == "" {
-					toolDesc = fmt.Sprintf("Tool from %s MCP server", serverRecord.Name)
-				}
-				tName := dt.Name
-				t, terr := tool.New(tool.Tool[chat.Deps]{
-					Name:        toolName,
-					Description: toolDesc,
-					Schema:      dt.InputSchema,
-					Timeout:     30 * time.Second,
-					Exec: func(c context.Context, _ chat.Deps, args json.RawMessage) (tool.Result, error) {
-						start := time.Now()
-						out, err := client.CallTool(c, tName, args)
-						dur := time.Since(start).Milliseconds()
-						status := "success"
-						var errStr *string
-						if err != nil {
-							status = "failed"
-							msg := err.Error()
-							errStr = &msg
-						}
-						if s.deps.Audits != nil {
-							_ = s.deps.Audits.RecordToolAudit(c, storage.ToolAuditLog{
-								UserID:       userID,
-								CallerType:   "chat_agent",
-								CallerID:     serverRecord.ID,
-								ToolName:     toolName,
-								Action:       "execute",
-								InputSummary: string(args),
-								Status:       status,
-								Error:        errStr,
-								DurationMs:   dur,
-								CreatedAt:    time.Now(),
-							})
-						}
-						if err != nil {
-							return tool.Text(fmt.Sprintf("MCP Error: %v", err)), nil
-						}
-						return tool.Text(out), nil
-					},
-				})
-				if terr == nil {
-					srvTools = append(srvTools, t)
-				}
-			}
-			serverResults[idx].tools = srvTools
+			serverResults[idx].tools = s.externalMCPTools(ctx, userID, serverRecord, headers, safeClient)
 		}(i, srv)
 	}
 	wg.Wait()
@@ -1064,7 +1012,11 @@ func (s *Server) calendarClient(ctx context.Context, userID string) chat.Calenda
 	}
 }
 
-func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
+func (s *Server) listDocsDeps(userID, projectID string, convID ...string) chat.ListDocsFunc {
+	cid := ""
+	if len(convID) > 0 {
+		cid = convID[0]
+	}
 	if s.deps.Docs == nil {
 		return nil
 	}
@@ -1077,10 +1029,18 @@ func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
 			// whole library.
 			docs, err = s.deps.Docs.ListByProject(ctx, projectID, userID)
 		} else {
-			docs, err = s.deps.Docs.List(ctx, userID)
+			docs, err = s.deps.Docs.ListLibrary(ctx, userID)
 		}
 		if err != nil {
 			return nil, err
+		}
+		if cid != "" {
+			// The conversation's own attachments are part of what it can see.
+			att, err := s.deps.Docs.ListByConversation(ctx, cid, userID)
+			if err != nil {
+				return nil, err
+			}
+			docs = append(docs, att...)
 		}
 		out := make([]chat.DocumentInfo, len(docs))
 		for i, d := range docs {
@@ -1097,7 +1057,7 @@ func (s *Server) listDocsDeps(userID, projectID string) chat.ListDocsFunc {
 	}
 }
 
-func (s *Server) readDocDeps(userID, projectID string, sources *[]rag.Scored, mu ...*sync.Mutex) chat.ReadDocFunc {
+func (s *Server) readDocDeps(userID, projectID, convID string, sources *[]rag.Scored, mu ...*sync.Mutex) chat.ReadDocFunc {
 	if s.deps.Vectors == nil || s.deps.Docs == nil {
 		return nil
 	}
@@ -1110,7 +1070,11 @@ func (s *Server) readDocDeps(userID, projectID string, sources *[]rag.Scored, mu
 		if err != nil {
 			return chat.ReadDocResult{}, fmt.Errorf("document %q not found", documentID)
 		}
-		if projectID != "" && (doc.ProjectID == nil || *doc.ProjectID != projectID) {
+		if doc.ConversationID != nil && *doc.ConversationID != convID {
+			// Another conversation's attachment: indistinguishable from a missing row.
+			return chat.ReadDocResult{}, fmt.Errorf("document %q not found", documentID)
+		}
+		if projectID != "" && doc.ConversationID == nil && (doc.ProjectID == nil || *doc.ProjectID != projectID) {
 			// Same message as a missing row: a project chat must not learn
 			// that another project's document exists.
 			return chat.ReadDocResult{}, fmt.Errorf("document %q not found", documentID)
@@ -1210,13 +1174,30 @@ func (s *Server) searchDeps(userID, convID, projectID string, sources *[]rag.Sco
 	return func(ctx context.Context, query string, k int, docIDs []string) ([]rag.Scored, int, error) {
 		effectiveDocIDs := docIDs
 		var scope map[string]struct{}
-		if projectID != "" {
+		// A project chat searches only its project's documents; any other
+		// chat only the user's library. Neither falls back to the whole corpus.
+		if s.deps.Docs != nil || projectID != "" {
 			if s.deps.Docs == nil {
 				return nil, 0, fmt.Errorf("project document scope is unavailable")
 			}
-			ids, err := s.deps.Docs.ReadyIDsByProject(ctx, projectID, userID)
+			var ids []string
+			var err error
+			if projectID != "" {
+				ids, err = s.deps.Docs.ReadyIDsByProject(ctx, projectID, userID)
+			} else {
+				ids, err = s.deps.Docs.ReadyIDsLibrary(ctx, userID)
+			}
 			if err != nil {
-				return nil, 0, fmt.Errorf("list project documents: %w", err)
+				return nil, 0, fmt.Errorf("list scoped documents: %w", err)
+			}
+			// The conversation's own attachments are searchable alongside
+			// its library or project corpus, and nowhere else.
+			if convID != "" {
+				cids, err := s.deps.Docs.ReadyIDsByConversation(ctx, convID, userID)
+				if err != nil {
+					return nil, 0, fmt.Errorf("list conversation attachments: %w", err)
+				}
+				ids = append(ids, cids...)
 			}
 			scope = make(map[string]struct{}, len(ids))
 			for _, id := range ids {
@@ -1503,11 +1484,14 @@ func (s *Server) persistFailure(ctx context.Context, userID, convID string, spec
 	if clientGone {
 		return // client is gone; quiet stop for user-initiated cancels
 	}
-	stage := "model"
+	stage, message := "model", userMessage(runErr)
 	if runError != nil {
 		stage = string(runError.Stage)
 	}
-	_ = sink.event("error", map[string]string{"stage": stage, "message": userMessage(runErr)})
+	if budgetCutoff(spec, runErr) {
+		stage, message = "budget", budgetReachedMessage
+	}
+	_ = sink.event("error", map[string]string{"stage": stage, "message": message})
 	s.deps.Log.Error("chat run failed", "err", runErr)
 }
 
@@ -1691,6 +1675,7 @@ func (s *Server) finishRun(ctx context.Context, userID, convID string, spec chat
 		"keepRecent":      compKeepRecent,
 	})
 	s.maybeAutotitle(userID, convID)
+	s.maybeCaptureMemories(userID, convID)
 }
 
 // fullHistory decodes every stored row.

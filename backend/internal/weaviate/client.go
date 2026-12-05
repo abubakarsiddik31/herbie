@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abubakarsiddik31/golem-chatbot/internal/health"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/rag"
 	"github.com/google/uuid"
 )
@@ -38,6 +40,26 @@ func New(baseURL string, dims int, hc *http.Client) *Client {
 		}
 	}
 	return &Client{base: baseURL, dims: dims, http: hc}
+}
+
+// Ready probes Weaviate's readiness endpoint. The caller's context must carry
+// a deadline: the client-wide timeout is far too long for a health probe.
+// Errors carry only a status code or a transport error, never the URL.
+func (c *Client) Ready(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v1/.well-known/ready", nil)
+	if err != nil {
+		return health.WithKind("error", errors.New("bad weaviate url"))
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return health.WithKind("http_"+strconv.Itoa(resp.StatusCode), errors.New("weaviate not ready"))
+	}
+	return nil
 }
 
 // EnsureCollection creates DocumentChunk when missing and adds any
@@ -236,6 +258,43 @@ func (c *Client) documentChunkIDs(ctx context.Context, documentID string) ([]str
 	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.Additional.ID)
+	}
+	return ids, nil
+}
+
+// maxAggregateGroups caps ListDocumentIDs to Weaviate's default
+// QUERY_MAXIMUM_RESULTS so the query never trips the server limit.
+const maxAggregateGroups = 10000
+
+// ListDocumentIDs returns the distinct document_id values that have chunks in
+// the index. The orphan sweeper compares them against the documents table.
+// It satisfies the optional DocumentLister the sweeper type-asserts for.
+func (c *Client) ListDocumentIDs(ctx context.Context) ([]string, error) {
+	gql := fmt.Sprintf(`{Aggregate{%s(groupBy:"document_id",limit:%d){groupedBy{value}}}}`, collection, maxAggregateGroups)
+	var payload struct {
+		Data struct {
+			Aggregate map[string][]struct {
+				GroupedBy struct {
+					Value string `json:"value"`
+				} `json:"groupedBy"`
+			}
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := c.post(ctx, "/v1/graphql", map[string]any{"query": gql}, &payload); err != nil {
+		return nil, fmt.Errorf("weaviate list documents: %w", err)
+	}
+	if len(payload.Errors) > 0 {
+		return nil, fmt.Errorf("weaviate list documents: %s", payload.Errors[0].Message)
+	}
+	groups := payload.Data.Aggregate[collection]
+	ids := make([]string, 0, len(groups))
+	for _, g := range groups {
+		if g.GroupedBy.Value != "" {
+			ids = append(ids, g.GroupedBy.Value)
+		}
 	}
 	return ids, nil
 }

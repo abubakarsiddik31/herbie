@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
 import {
   Bot as BotIcon,
+  Inbox,
   Loader2,
   MessageSquare,
   Pencil,
@@ -27,6 +28,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import { BotFormDialog } from "@/features/bots/BotFormDialog";
+import { InboxDialog, useInboxUnread } from "@/features/bots/InboxDialog";
 import { useBots, useDeleteBot, useStartBotChat } from "@/features/bots/useBots";
 
 /** Avatar tint per bot color; keys mirror the backend color whitelist. */
@@ -118,6 +120,8 @@ export function BotsPage() {
   const count = data?.count ?? 0;
 
   const [formOpen, setFormOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const unread = useInboxUnread();
   const [editing, setEditing] = useState<Bot | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Bot | null>(null);
   const deleteBot = useDeleteBot(pendingDelete?.id ?? "");
@@ -166,6 +170,14 @@ export function BotsPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => setInboxOpen(true)} aria-label="Open run inbox">
+            <Inbox className="size-3.5" /> Inbox
+            {unread > 0 && (
+              <span className="rounded-full bg-primary px-1.5 font-mono text-[10px] text-primary-foreground">
+                {unread}
+              </span>
+            )}
+          </Button>
           <Button
             size="sm"
             variant="brand"
@@ -246,6 +258,8 @@ export function BotsPage() {
           </div>
         </div>
       </div>
+
+      <InboxDialog open={inboxOpen} onOpenChange={setInboxOpen} />
 
       <BotFormDialog
         open={formOpen}

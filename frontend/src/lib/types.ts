@@ -131,10 +131,12 @@ export interface DocumentRec {
   filename: string;
   mime: string;
   sizeBytes: number;
-  status: "processing" | "ready" | "failed";
+  status: "pending" | "processing" | "ready" | "failed";
   error?: string;
   chunkCount: number;
   createdAt: string;
+  projectId?: string;
+  attempts?: number;
 }
 
 export interface UsageDocumentRow {
@@ -253,8 +255,29 @@ export interface Bot {
   ragEnabled: boolean;
   isArchived: boolean;
   conversationId: string | null;
+  /** Operations: spend caps in USD (0 = unlimited), automatic retries, alerts. */
+  budgetDailyUsd?: number;
+  budgetMonthlyUsd?: number;
+  maxRetries?: number;
+  notifyOn?: BotNotifyOn;
+  notifyEmail?: boolean;
+  notifyWebhookUrl?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type BotNotifyOn = "none" | "failure" | "always";
+
+/** One run-inbox entry: a finished, failed or budget-stopped bot run. */
+export interface BotNotification {
+  id: string;
+  botId: string;
+  runId: string;
+  kind: "run_succeeded" | "run_failed" | "budget_stopped";
+  title: string;
+  body: string;
+  readAt: string | null;
+  createdAt: string;
 }
 
 export type BotRunStatus =
@@ -290,6 +313,9 @@ export interface BotRun {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+  /** Automatic retries so far; a queued run with attempt > 0 is backing off until retryAt. */
+  attempt?: number;
+  retryAt?: string | null;
 }
 
 export interface PendingCall {
@@ -407,4 +433,67 @@ export interface CompareResult {
 export interface CompareResponse {
   promptMessageId: string;
   results: CompareResult[];
+}
+
+export type BudgetState = "ok" | "warn" | "exceeded";
+export type BudgetWindow = "daily" | "monthly";
+export type BudgetMetric = "tokens" | "usd";
+
+export interface BudgetUsedLimit { used: number; limit: number }
+export interface BudgetWindowStatus {
+  tokens: BudgetUsedLimit;
+  costUsd: BudgetUsedLimit;
+  resetsAt: string;
+}
+export interface BudgetStatus {
+  state: BudgetState;
+  suspended: boolean;
+  suspendedReason?: string;
+  warnPercent: number;
+  breach: { window: BudgetWindow; metric: BudgetMetric } | null;
+  daily: BudgetWindowStatus;
+  monthly: BudgetWindowStatus;
+}
+
+export interface BudgetCaps {
+  dailyTokens: number | null;
+  monthlyTokens: number | null;
+  dailyUsd: number | null;
+  monthlyUsd: number | null;
+}
+export interface AdminUserBudget {
+  limits: BudgetCaps;
+  effective: { dailyTokens: number; monthlyTokens: number; dailyUsd: number; monthlyUsd: number };
+  usage: { dayTokens: number; monthTokens: number; dayCostUsd: number; monthCostUsd: number };
+  state: BudgetState;
+}
+export interface AdminProvider {
+  provider: string;
+  enabled: boolean;
+  keySource: "admin" | "env" | "none";
+  available: boolean;
+  models: number;
+}
+export interface AdminQuotas {
+  defaults: BudgetCaps;
+  effective: { dailyTokens: number; monthlyTokens: number; dailyUsd: number; monthlyUsd: number };
+  environment: { dailyTokens: number; monthlyTokens: number; dailyUsd: number; monthlyUsd: number };
+  warnPercent: number;
+}
+export interface AdminUserUsageRow {
+  kind: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  requests: number;
+  costUsd: number;
+}
+export interface AdminUser {
+  id: string;
+  email: string;
+  role: string;
+  createdAt: string;
+  suspended: boolean;
+  suspendedReason: string;
+  budget: AdminUserBudget;
 }

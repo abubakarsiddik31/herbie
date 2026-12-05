@@ -1,6 +1,11 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "react-router";
-import { apiFetch } from "@/lib/api";
+import { Link, useNavigate, useParams } from "react-router";
+import { toast } from "sonner";
+import { ApiError, apiFetch } from "@/lib/api";
+import { useAuth } from "@/stores/auth";
+import { Input } from "@/components/ui/input";
+import { useForkShared } from "@/features/chat/useImport";
 import type { SharedThread } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,11 +16,63 @@ import { extractCitationsFromContent } from "@/features/chat/citations";
 
 export function SharedPage() {
   const { token } = useParams();
+  const navigate = useNavigate();
+  const loggedIn = useAuth((s) => s.accessToken) !== null;
+  const fork = useForkShared();
+  const [password, setPassword] = useState("");
+  const [submitted, setSubmitted] = useState("");
   const thread = useQuery({
-    queryKey: ["shared", token],
-    queryFn: () => apiFetch<SharedThread>(`/api/shared/${token}`),
+    queryKey: ["shared", token, submitted],
+    queryFn: () =>
+      apiFetch<SharedThread>(`/api/shared/${token}`, {
+        headers: submitted ? { "X-Share-Password": submitted } : undefined,
+      }),
     retry: false,
   });
+
+  function forkThread() {
+    fork.mutate(
+      { token: token ?? "", password: submitted || undefined },
+      {
+        onSuccess: (conv) => navigate(`/chat/${conv.id}`),
+        onError: () => toast.error("Could not fork this conversation"),
+      },
+    );
+  }
+
+  if (
+    thread.error instanceof ApiError &&
+    (thread.error.code === "password_required" || thread.error.code === "invalid_password")
+  ) {
+    return (
+      <div className="flex min-h-svh items-center justify-center p-4">
+        <form
+          className="w-full max-w-sm space-y-3 text-center"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setSubmitted(password);
+          }}
+        >
+          <h1 className="text-2xl font-semibold">Password required</h1>
+          <p className="text-sm text-muted-foreground">
+            {thread.error.code === "invalid_password"
+              ? "Incorrect password. Try again."
+              : "Enter the password to view this conversation."}
+          </p>
+          <Input
+            type="password"
+            aria-label="Share password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoFocus
+          />
+          <Button type="submit" disabled={password === ""}>
+            Unlock
+          </Button>
+        </form>
+      </div>
+    );
+  }
 
   if (thread.isPending) {
     return (
@@ -52,6 +109,15 @@ export function SharedPage() {
           {thread.data.title || "Shared conversation"}
         </h1>
         <Badge variant="outline">Shared · view-only</Badge>
+        {loggedIn ? (
+          <Button size="sm" disabled={fork.isPending} onClick={forkThread}>
+            {fork.isPending ? "Forking…" : "Continue in my account"}
+          </Button>
+        ) : (
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/login">Sign in to fork</Link>
+          </Button>
+        )}
       </header>
       <div className="space-y-5">
         {thread.data.messages.map((m) =>

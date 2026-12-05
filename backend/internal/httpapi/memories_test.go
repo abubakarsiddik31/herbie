@@ -108,8 +108,8 @@ func TestMemoriesValidation(t *testing.T) {
 
 func TestRunSpecInjectsMemories(t *testing.T) {
 	mems := newFakeMemories()
-	_, _ = mems.Create(context.Background(), "u-1", "Lives in New York")
-	_, _ = mems.Create(context.Background(), "u-1", "Uses Go and TypeScript")
+	_, _, _ = mems.Create(context.Background(), "u-1", storage.NewMemory{Content: "Lives in New York"})
+	_, _, _ = mems.Create(context.Background(), "u-1", storage.NewMemory{Content: "Uses Go and TypeScript"})
 
 	profiles := newFakeProfiles()
 	profiles.texts["u-1"] = "Be concise."

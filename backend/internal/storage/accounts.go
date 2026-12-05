@@ -68,6 +68,9 @@ var exportTables = []struct {
 	{"botRuns", `SELECT row_to_json(t) FROM (
 		SELECT * FROM bot_runs WHERE user_id = $1
 	) t`},
+	{"botNotifications", `SELECT row_to_json(t) FROM (
+		SELECT * FROM bot_notifications WHERE user_id = $1
+	) t`},
 	{"botRoutines", `SELECT row_to_json(t) FROM (
 		SELECT * FROM bot_routines WHERE user_id = $1
 	) t`},

@@ -2,6 +2,14 @@ package mcp
 
 import "encoding/json"
 
+func boolPtr(b bool) *bool { return &b }
+
+var (
+	roTool        = &ToolAnnotations{ReadOnlyHint: boolPtr(true), OpenWorldHint: boolPtr(true)}
+	writeTool     = &ToolAnnotations{ReadOnlyHint: boolPtr(false), DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)}
+	localReadOnly = &ToolAnnotations{ReadOnlyHint: boolPtr(true), OpenWorldHint: boolPtr(false)}
+)
+
 // CatalogApp represents a curated, zero-configuration MCP application.
 type CatalogApp struct {
 	ID           string `json:"id"`
@@ -36,21 +44,25 @@ var DefaultCatalog = []CatalogApp{
 				Name:        "github_search_repos",
 				Description: "Search public and private repositories across GitHub.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"Search query keywords"}},"required":["query"]}`),
+				Annotations: roTool,
 			},
 			{
 				Name:        "github_get_repo",
 				Description: "Get details and statistics for a GitHub repository.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"}},"required":["owner","repo"]}`),
+				Annotations: roTool,
 			},
 			{
 				Name:        "github_list_issues",
 				Description: "List issues and pull requests for a repository.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"state":{"type":"string","enum":["open","closed","all"]}},"required":["owner","repo"]}`),
+				Annotations: roTool,
 			},
 			{
 				Name:        "github_create_issue",
 				Description: "Create an issue on a GitHub repository (requires confirmation).",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"}},"required":["owner","repo","title"]}`),
+				Annotations: writeTool,
 			},
 		},
 	},
@@ -69,11 +81,13 @@ var DefaultCatalog = []CatalogApp{
 				Name:        "slack_post_message",
 				Description: "Post a notification or message to a Slack channel or webhook (requires confirmation).",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"channel":{"type":"string","description":"Target channel or webhook"},"text":{"type":"string","description":"Message content"}},"required":["text"]}`),
+				Annotations: writeTool,
 			},
 			{
 				Name:        "slack_list_channels",
 				Description: "List accessible Slack channels.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+				Annotations: roTool,
 			},
 		},
 	},
@@ -90,6 +104,7 @@ var DefaultCatalog = []CatalogApp{
 				Name:        "web_fetch",
 				Description: "Fetch webpage content and extract clean markdown text and links.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","description":"Valid web URL to fetch"}},"required":["url"]}`),
+				Annotations: roTool,
 			},
 		},
 	},
@@ -106,6 +121,7 @@ var DefaultCatalog = []CatalogApp{
 				Name:        "code_runner",
 				Description: "Evaluate calculations, math expressions, and format structured data.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"expression":{"type":"string","description":"Expression or calculation to evaluate"}},"required":["expression"]}`),
+				Annotations: localReadOnly,
 			},
 		},
 	},
