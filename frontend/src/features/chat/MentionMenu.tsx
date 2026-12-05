@@ -2,7 +2,9 @@ import { useEffect, useRef } from "react";
 import {
   Calendar,
   GitBranch,
+  FolderOpen,
   Globe,
+  Mail,
   MessageSquare,
   Workflow,
   Wrench,
@@ -31,6 +33,10 @@ export function MentionAppIcon({ name, className }: { name: ChatApp["iconName"];
       return <GitBranch className={cn(iconClass, "text-neutral-700 dark:text-neutral-300")} />;
     case "slack":
       return <MessageSquare className={cn(iconClass, "text-emerald-600 dark:text-emerald-400")} />;
+    case "drive":
+      return <FolderOpen className={cn(iconClass, "text-blue-600 dark:text-blue-400")} />;
+    case "mail":
+      return <Mail className={cn(iconClass, "text-red-600 dark:text-red-400")} />;
     case "globe":
       return <Globe className={cn(iconClass, "text-cyan-600 dark:text-cyan-400")} />;
     case "workflow":

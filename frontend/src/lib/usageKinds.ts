@@ -28,6 +28,11 @@ export function formatEngineOrToolName(name: string): string {
   if (lower === "wigolo" || lower === "web_search") return "Web Search";
   if (lower === "code_runner" || lower === "sandbox" || lower === "code_sandbox") return "Code Sandbox";
   if (lower === "google_calendar") return "Google Calendar";
+  if (lower === "google_drive") return "Google Drive";
+  if (lower === "gmail") return "Gmail";
+  if (lower === "slack") return "Slack";
+  if (lower === "notion") return "Notion";
+  if (lower === "connector_digest") return "Connector Digest";
   if (lower === "remember") return "Memory Store";
   if (lower === "generate_image") return "Image Generation";
   if (lower === "edit_image") return "Image Edit";

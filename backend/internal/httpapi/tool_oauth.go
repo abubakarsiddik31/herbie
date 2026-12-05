@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abubakarsiddik31/golem-chatbot/internal/connectors"
 	"github.com/abubakarsiddik31/golem-chatbot/internal/storage"
 )
 
@@ -100,7 +101,7 @@ type toolProviderDTO struct {
 
 func (s *Server) resolveOAuthProviderConfig(ctx context.Context, userID, provider string) (clientID, secret string, ok bool) {
 	switch provider {
-	case "google_calendar":
+	case "google_calendar", "google_drive", "gmail":
 		cfg := s.deps.Cfg.ToolOAuth.GoogleCalendar
 		if cfg.Enabled() {
 			return cfg.ClientID, cfg.Secret, true
@@ -120,8 +121,15 @@ func (s *Server) resolveOAuthProviderConfig(ctx context.Context, userID, provide
 	if s.deps.Workflows != nil && userID != "" {
 		creds, err := s.deps.Workflows.ListCredentials(ctx, userID)
 		if err == nil {
-			for _, c := range creds {
-				if c.Name == "oauth_config_"+provider {
+			names := []string{"oauth_config_" + provider}
+			if isGoogleProvider(provider) {
+				names = append(names, "oauth_config_google_calendar", "oauth_config_google_drive", "oauth_config_gmail")
+			}
+			for _, name := range names {
+				for _, c := range creds {
+					if c.Name != name {
+						continue
+					}
 					dec := s.decryptCredentialData(c.Data)
 					cid, _ := dec["client_id"].(string)
 					sec, _ := dec["client_secret"].(string)
@@ -133,6 +141,27 @@ func (s *Server) resolveOAuthProviderConfig(ctx context.Context, userID, provide
 		}
 	}
 	return "", "", false
+}
+
+const (
+	scopeCalendar = "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events"
+	scopeDrive    = "https://www.googleapis.com/auth/drive.readonly"
+	scopeGmail    = "https://www.googleapis.com/auth/gmail.readonly"
+	scopeSlack    = "incoming-webhook,chat:write,channels:read,app_mentions:read,im:history"
+)
+
+func isGoogleProvider(provider string) bool {
+	return provider == "google_calendar" || provider == "google_drive" || provider == "gmail"
+}
+
+func googleScopes(provider string) string {
+	switch provider {
+	case "google_drive":
+		return scopeDrive
+	case "gmail":
+		return scopeGmail
+	}
+	return scopeCalendar
 }
 
 func (s *Server) handleToolOAuthProviders(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +184,19 @@ func (s *Server) handleToolOAuthProviders(w http.ResponseWriter, r *http.Request
 			ID:         "slack",
 			Name:       "Slack",
 			Configured: s.deps.Cfg.ToolOAuth.Slack.Enabled(),
-			Scopes:     []string{"incoming-webhook", "chat:write"},
+			Scopes:     strings.Split(scopeSlack, ","),
+		},
+		{
+			ID:         "google_drive",
+			Name:       "Google Drive",
+			Configured: s.deps.Cfg.ToolOAuth.GoogleCalendar.Enabled(),
+			Scopes:     strings.Fields(scopeDrive),
+		},
+		{
+			ID:         "gmail",
+			Name:       "Gmail",
+			Configured: s.deps.Cfg.ToolOAuth.GoogleCalendar.Enabled(),
+			Scopes:     strings.Fields(scopeGmail),
 		},
 	}
 
@@ -164,7 +205,7 @@ func (s *Server) handleToolOAuthProviders(w http.ResponseWriter, r *http.Request
 		for i, p := range providers {
 			// Check if dynamically configured
 			for _, c := range creds {
-				if c.Name == "oauth_config_"+p.ID {
+				if c.Name == "oauth_config_"+p.ID || (isGoogleProvider(p.ID) && isGoogleProvider(strings.TrimPrefix(c.Name, "oauth_config_"))) {
 					providers[i].Configured = true
 				}
 				if c.Provider == p.ID || (c.Type == "oauth2" && strings.HasPrefix(c.Name, p.ID)) {
@@ -233,12 +274,12 @@ func (s *Server) handleToolOAuthStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch provider {
-	case "google_calendar":
+	case "google_calendar", "google_drive", "gmail":
 		q := url.Values{
 			"client_id":     {cid},
 			"redirect_uri":  {redirectURI},
 			"response_type": {"code"},
-			"scope":         {"https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events"},
+			"scope":         {googleScopes(provider)},
 			"access_type":   {"offline"},
 			"prompt":        {"consent"},
 			"state":         {state},
@@ -258,7 +299,7 @@ func (s *Server) handleToolOAuthStart(w http.ResponseWriter, r *http.Request) {
 		q := url.Values{
 			"client_id":    {cid},
 			"redirect_uri": {redirectURI},
-			"scope":        {"incoming-webhook,chat:write"},
+			"scope":        {scopeSlack},
 			"state":        {state},
 		}
 		authURL = "https://slack.com/oauth/v2/authorize?" + q.Encode()
@@ -455,8 +496,9 @@ func (s *Server) handleToolOAuthCallback(w http.ResponseWriter, r *http.Request)
 	var scopes []string
 	var expiresAt *time.Time
 
+	var slackLink *storage.SlackLink
 	switch provider {
-	case "google_calendar":
+	case "google_calendar", "google_drive", "gmail":
 		cid, sec, _ := s.resolveOAuthProviderConfig(r.Context(), userID, provider)
 		form := url.Values{
 			"client_id":     {cid},
@@ -565,13 +607,17 @@ func (s *Server) handleToolOAuthCallback(w http.ResponseWriter, r *http.Request)
 
 	case "slack":
 		cid, sec, _ := s.resolveOAuthProviderConfig(r.Context(), userID, provider)
+		slackAPI := strings.TrimRight(s.deps.Cfg.ToolOAuth.SlackAPIBaseURL, "/")
+		if slackAPI == "" {
+			slackAPI = connectors.SlackBaseURL
+		}
 		form := url.Values{
 			"client_id":     {cid},
 			"client_secret": {sec},
 			"code":          {code},
 			"redirect_uri":  {redirectURI},
 		}
-		req, err := http.NewRequestWithContext(r.Context(), "POST", "https://slack.com/api/oauth.v2.access", strings.NewReader(form.Encode()))
+		req, err := http.NewRequestWithContext(r.Context(), "POST", slackAPI+"/oauth.v2.access", strings.NewReader(form.Encode()))
 		if err != nil {
 			fail("request_error")
 			return
@@ -587,10 +633,17 @@ func (s *Server) handleToolOAuthCallback(w http.ResponseWriter, r *http.Request)
 		body, _ := io.ReadAll(resp.Body)
 
 		var res struct {
-			Ok              bool   `json:"ok"`
-			Error           string `json:"error"`
-			AccessToken     string `json:"access_token"`
-			Scope           string `json:"scope"`
+			Ok          bool   `json:"ok"`
+			Error       string `json:"error"`
+			AccessToken string `json:"access_token"`
+			Scope       string `json:"scope"`
+			BotUserID   string `json:"bot_user_id"`
+			Team        struct {
+				ID string `json:"id"`
+			} `json:"team"`
+			AuthedUser struct {
+				ID string `json:"id"`
+			} `json:"authed_user"`
 			IncomingWebhook struct {
 				URL string `json:"url"`
 			} `json:"incoming_webhook"`
@@ -608,6 +661,13 @@ func (s *Server) handleToolOAuthCallback(w http.ResponseWriter, r *http.Request)
 		}
 		if res.IncomingWebhook.URL != "" {
 			credData["webhook_url"] = res.IncomingWebhook.URL
+		}
+		if res.Team.ID != "" {
+			credData["team_id"] = res.Team.ID
+			credData["bot_user_id"] = res.BotUserID
+			if res.AuthedUser.ID != "" {
+				slackLink = &storage.SlackLink{UserID: userID, TeamID: res.Team.ID, SlackUserID: res.AuthedUser.ID, BotUserID: res.BotUserID}
+			}
 		}
 
 	default:
@@ -654,6 +714,12 @@ func (s *Server) handleToolOAuthCallback(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	if slackLink != nil && s.deps.SlackLinks != nil {
+		if err := s.deps.SlackLinks.Upsert(r.Context(), *slackLink); err != nil {
+			s.deps.Log.Error("link slack identity", "err", err, "user_id", userID)
+		}
+	}
+
 	// Record security audit log
 	if s.deps.Audits != nil {
 		_ = s.deps.Audits.RecordToolAudit(r.Context(), storage.ToolAuditLog{
@@ -695,6 +761,10 @@ func (s *Server) handleToolOAuthDisconnect(w http.ResponseWriter, r *http.Reques
 			_ = s.deps.Workflows.DeleteCredential(r.Context(), cred.ID, userID)
 			disconnectedOAuth = true
 		}
+	}
+
+	if provider == "slack" && s.deps.SlackLinks != nil {
+		_ = s.deps.SlackLinks.Delete(r.Context(), userID)
 	}
 
 	disconnectedMCP := false
@@ -786,33 +856,39 @@ func (s *Server) decryptCredentialData(data []byte) map[string]any {
 	return d
 }
 
-// getValidGoogleCalendarToken returns an active access token for Google Calendar,
-// automatically refreshing it if expired or within 5 minutes of expiry.
+// getValidGoogleCalendarToken returns an active Google Calendar access token.
 func (s *Server) getValidGoogleCalendarToken(ctx context.Context, userID string) (string, error) {
+	return s.getValidGoogleToken(ctx, userID, "google_calendar")
+}
+
+// getValidGoogleToken returns an active access token for a Google-backed
+// provider (calendar, drive, gmail), automatically refreshing it when it is
+// expired or within 5 minutes of expiry.
+func (s *Server) getValidGoogleToken(ctx context.Context, userID, provider string) (string, error) {
 	if s.deps.Workflows == nil {
 		return "", errors.New("workflows store not configured")
 	}
-	cred, err := s.deps.Workflows.GetCredentialByProvider(ctx, userID, "google_calendar")
+	cred, err := s.deps.Workflows.GetCredentialByProvider(ctx, userID, provider)
 	if err != nil {
-		return "", fmt.Errorf("google calendar not connected: %w", err)
+		return "", fmt.Errorf("%s not connected: %w", provider, err)
 	}
 	d := s.decryptCredentialData(cred.Data)
 	token, _ := d["token"].(string)
 	refreshToken, _ := d["refresh_token"].(string)
 	if token == "" {
-		return "", errors.New("empty google calendar token")
+		return "", fmt.Errorf("empty %s token", provider)
 	}
 
 	needsRefresh := cred.ExpiresAt != nil && time.Until(*cred.ExpiresAt) < 5*time.Minute
 	if needsRefresh && refreshToken != "" {
-		cfg := s.deps.Cfg.ToolOAuth.GoogleCalendar
+		clientID, secret, _ := s.resolveOAuthProviderConfig(ctx, userID, provider)
 		tokenURL := "https://oauth2.googleapis.com/token"
 		if s.deps.Cfg.ToolOAuth.CalendarBaseURL != "" && s.deps.Cfg.ToolOAuth.CalendarBaseURL != "https://www.googleapis.com" {
 			tokenURL = s.deps.Cfg.ToolOAuth.CalendarBaseURL + "/token"
 		}
 		form := url.Values{
-			"client_id":     {cfg.ClientID},
-			"client_secret": {cfg.Secret},
+			"client_id":     {clientID},
+			"client_secret": {secret},
 			"refresh_token": {refreshToken},
 			"grant_type":    {"refresh_token"},
 		}

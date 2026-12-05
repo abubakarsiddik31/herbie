@@ -114,6 +114,13 @@ type ServerDeps struct {
 	// (the tools are not registered and the gallery API answers empty/503).
 	// It also needs Objects to hold the bytes.
 	Images ImageStore
+	// ConnectorItems, ConnectorDigests, SlackLinks and ConnectorThreads back
+	// the connectors feature; nil disables imports, digests and the Slack
+	// assistant channel respectively (the connector tools still work).
+	ConnectorItems   ConnectorItemStore
+	ConnectorDigests ConnectorDigestStore
+	SlackLinks       SlackLinkStore
+	ConnectorThreads ConnectorThreadStore
 	// ImageHTTP overrides the image providers' HTTP client (tests).
 	ImageHTTP *http.Client
 	// Audio keeps recorded voice messages. Nil = voice messages are off; it
@@ -255,6 +262,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.mux.HandleFunc("POST /api/webhooks/{slug}", s.handlePublicWebhook)
 	s.mux.HandleFunc("GET /api/webhooks/{slug}", s.handlePublicWebhook)
 	s.mux.HandleFunc("GET /api/tool-oauth/{provider}/callback", s.handleToolOAuthCallback)
+	s.mux.HandleFunc("POST /api/connectors/slack/events", s.handleSlackEvents)
 
 	// Authenticated API: more specific patterns above win over this
 	// catch-all, so /api/auth/* stays public while the rest of /api/
@@ -368,6 +376,17 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.privileged(authed, "POST /api/tool-oauth/{provider}/config", auditSpec{CallerType: "vault", Tool: "tool_oauth_config", Action: "configure", PathValues: []string{"provider"}, BodyFields: true}, http.HandlerFunc(s.handleConfigureToolOAuth))
 	authed.HandleFunc("POST /api/tool-oauth/{provider}/disconnect", s.handleToolOAuthDisconnect)
 	authed.HandleFunc("GET /api/tool-audit-logs", s.handleListToolAuditLogs)
+	authed.HandleFunc("GET /api/connectors", s.handleListConnectors)
+	authed.HandleFunc("GET /api/connectors/drive/files", s.handleDriveFiles)
+	authed.HandleFunc("POST /api/connectors/drive/import", s.handleDriveImport)
+	authed.HandleFunc("GET /api/connectors/gmail/messages", s.handleGmailMessages)
+	authed.HandleFunc("POST /api/connectors/gmail/import", s.handleGmailImport)
+	authed.HandleFunc("GET /api/connectors/slack", s.handleSlackState)
+	authed.HandleFunc("DELETE /api/connectors/slack", s.handleSlackUnlink)
+	authed.HandleFunc("GET /api/connectors/digest", s.handleGetDigest)
+	authed.HandleFunc("PUT /api/connectors/digest", s.handlePutDigest)
+	authed.HandleFunc("DELETE /api/connectors/digest", s.handleDeleteDigest)
+	authed.HandleFunc("POST /api/connectors/digest/run", s.handleRunDigest)
 	authed.HandleFunc("GET /api/bots", s.handleListBots)
 	authed.HandleFunc("POST /api/bots", s.handleCreateBot)
 	authed.HandleFunc("GET /api/bots/{id}", s.handleGetBot)

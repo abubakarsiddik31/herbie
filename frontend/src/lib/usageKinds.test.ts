@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { kindDescription, kindLabel } from "./usageKinds";
+import { formatEngineOrToolName, kindDescription, kindLabel } from "./usageKinds";
 
 describe("usage kinds", () => {
   it("labels known kinds", () => {
@@ -24,5 +24,11 @@ describe("usage kinds", () => {
     expect(kindDescription("web_search")).toMatch(/web retrieval/i);
     expect(kindDescription("document_search")).toMatch(/knowledge base/i);
     expect(kindDescription("title")).toMatch(/title/i);
+  });
+
+  it("names connector tools", () => {
+    expect(formatEngineOrToolName("google_drive")).toBe("Google Drive");
+    expect(formatEngineOrToolName("gmail")).toBe("Gmail");
+    expect(formatEngineOrToolName("connector_digest")).toBe("Connector Digest");
   });
 });

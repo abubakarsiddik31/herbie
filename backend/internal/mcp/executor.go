@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -16,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/abubakarsiddik31/golem-chatbot/internal/connectors"
 )
 
 var (
@@ -40,6 +43,16 @@ func CleanHTML(raw string) string {
 		return text[:3000] + "\n\n...[content truncated for readability]"
 	}
 	return text
+}
+
+func notionError(err error) error {
+	switch {
+	case errors.Is(err, connectors.ErrAuthExpired):
+		return fmt.Errorf("Notion rejected the token: relink Notion with a valid integration token")
+	case errors.Is(err, connectors.ErrNotConnected):
+		return fmt.Errorf("Notion is not connected")
+	}
+	return fmt.Errorf("notion api error: %w", err)
 }
 
 // ExecuteBuiltinTool runs a tool action for one of Herbie's curated MCP apps.
@@ -288,6 +301,50 @@ func ExecuteBuiltinTool(
 
 	case "slack_list_channels":
 		return "Accessible Slack channels:\n- #general (Team wide updates)\n- #announcements (Product announcements)\n- #engineering (Engineering updates)", nil
+
+	case "notion_search", "notion_read_page":
+		tok := strings.TrimPrefix(headers["Authorization"], "Bearer ")
+		if tok == "" {
+			tok = headers["token"]
+		}
+		if strings.TrimSpace(tok) == "" {
+			return "", fmt.Errorf("Notion is not connected: link it with an integration token")
+		}
+		nc := &connectors.NotionClient{HTTP: httpClient, Token: tok}
+		if toolName == "notion_search" {
+			var p struct {
+				Query string `json:"query"`
+				Limit int    `json:"limit"`
+			}
+			_ = json.Unmarshal(args, &p)
+			pages, err := nc.Search(ctx, p.Query, p.Limit)
+			if err != nil {
+				return "", notionError(err)
+			}
+			if len(pages) == 0 {
+				return "No Notion pages found. Make sure the pages are shared with your integration.", nil
+			}
+			var sb strings.Builder
+			sb.WriteString(connectors.UntrustedHeader("Notion") + "\n")
+			for i, pg := range pages {
+				fmt.Fprintf(&sb, "%d. [%s] %s (edited %s) id=%s %s\n", i+1, pg.Kind, pg.Title, pg.LastEdited, pg.ID, pg.URL)
+			}
+			return strings.TrimSpace(sb.String()), nil
+		}
+		var p struct {
+			PageID string `json:"page_id"`
+		}
+		if err := json.Unmarshal(args, &p); err != nil || strings.TrimSpace(p.PageID) == "" {
+			return "", fmt.Errorf("page_id is required")
+		}
+		text, err := nc.ReadPage(ctx, p.PageID, 200)
+		if err != nil {
+			return "", notionError(err)
+		}
+		if text == "" {
+			return "The page has no readable text content.", nil
+		}
+		return connectors.UntrustedHeader("Notion page") + "\n" + connectors.Truncate(text, 12000), nil
 
 	case "web_fetch":
 		var p struct {

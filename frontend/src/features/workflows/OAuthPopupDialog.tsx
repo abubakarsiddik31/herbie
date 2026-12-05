@@ -41,6 +41,16 @@ const PROVIDER_METAS: Record<
     icon: "calendar",
     authUrlHint: "Google Cloud Console → APIs & Services → Credentials",
   },
+  google_drive: {
+    name: "Google Drive",
+    icon: "calendar",
+    authUrlHint: "Google Cloud Console → APIs & Services → Credentials (enable the Drive API)",
+  },
+  gmail: {
+    name: "Gmail",
+    icon: "calendar",
+    authUrlHint: "Google Cloud Console → APIs & Services → Credentials (enable the Gmail API)",
+  },
   github: {
     name: "GitHub",
     icon: "github",

@@ -257,6 +257,7 @@ func budgetStopReason(code string) string {
 // — a notification problem must not disturb the run's settlement. The
 // unique run_id makes it idempotent, so email/webhook go out once per run.
 func (s *Server) notifyRunFinished(ctx context.Context, run storage.BotRun, status string, costMicros int64, runErr string) {
+	s.deliverConnectorOutputs(ctx, run, status, runErr)
 	bot := s.botFor(ctx, run.UserID, &run.BotID)
 	if bot == nil || !shouldNotify(bot.NotifyOn, status) {
 		return

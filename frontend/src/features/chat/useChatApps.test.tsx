@@ -120,6 +120,16 @@ describe("useChatApps", () => {
     expect(appWithoutAt?.id).toBe("github");
   });
 
+  it("lists Drive and Gmail as mentionable connector apps", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderHook(() => useChatApps(), { wrapper: wrapper(client) });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.getAppByMention("@drive")).toMatchObject({ id: "google_drive", iconName: "drive", requiresConnection: true });
+    expect(result.current.getAppByMention("gmail")).toMatchObject({ id: "gmail", iconName: "mail", connected: false });
+    expect(extractAppConnectProviders("connect:google_drive and connect:gmail")).toEqual(["google_drive", "gmail"]);
+  });
+
   it("extracts app connect providers from text", () => {
     const text =
       "Please connect your calendar: [Connect Google Calendar](connect:google_calendar) or connect:github to proceed.";

@@ -174,24 +174,50 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 	}, content)
 }
 
-// queueUpload is the shared tail of the library and project uploads: dedupe
-// and quota check in one transaction, the original into the object store,
-// then a pending row for the queue worker. The client gets 202 and polls the
-// status; nothing slow runs in the request.
-func (s *Server) queueUpload(w http.ResponseWriter, r *http.Request, doc storage.Document, content []byte) {
+// errStoreOriginal marks a failure to put the original into the object store.
+var errStoreOriginal = errors.New("store original")
+
+// storeDocument is the shared core of every ingestion entry point (uploads and
+// connector imports): dedupe and quota check in one transaction, the original
+// into the object store, then a pending row for the queue worker.
+func (s *Server) storeDocument(ctx context.Context, doc storage.Document, content []byte) (storage.Document, error) {
 	if s.deps.Objects == nil {
-		writeError(w, http.StatusServiceUnavailable, "rag_disabled", "object storage is not configured")
-		return
+		return storage.Document{}, errors.New("object storage is not configured")
 	}
 	sum := sha256.Sum256(content)
 	doc.ContentHash = hex.EncodeToString(sum[:])
 	doc.SizeBytes = int64(len(content))
 	doc.Status = storage.DocPending
 	rc := s.deps.Cfg.RAG
-	created, err := s.deps.Docs.CreateChecked(r.Context(), doc, storage.DocQuota{
+	created, err := s.deps.Docs.CreateChecked(ctx, doc, storage.DocQuota{
 		MaxCount: rc.MaxDocsPerUser, MaxBytes: rc.MaxDocBytesPerUser,
 		AttachMaxCount: rc.AttachmentMaxPerUser, AttachMaxBytes: rc.AttachmentMaxBytesPerUser,
 	})
+	if err != nil {
+		return storage.Document{}, err
+	}
+	// Row first, original second: if the put fails the row is dropped so no
+	// pending document points at nothing. A crash in between leaves a row the
+	// worker fails permanently ("original is missing") and the user can delete.
+	if err := s.deps.Objects.Put(ctx, doc.ObjectKey, doc.Mime, bytes.NewReader(content), int64(len(content))); err != nil {
+		s.deps.Log.Error("store original failed", "document", doc.ID, "err", err)
+		_ = s.deps.Docs.Delete(context.WithoutCancel(ctx), doc.ID, doc.UserID)
+		return storage.Document{}, errStoreOriginal
+	}
+	if s.deps.IngestWake != nil {
+		s.deps.IngestWake()
+	}
+	return created, nil
+}
+
+// queueUpload is the shared tail of the library and project uploads. The
+// client gets 202 and polls the status; nothing slow runs in the request.
+func (s *Server) queueUpload(w http.ResponseWriter, r *http.Request, doc storage.Document, content []byte) {
+	if s.deps.Objects == nil {
+		writeError(w, http.StatusServiceUnavailable, "rag_disabled", "object storage is not configured")
+		return
+	}
+	created, err := s.storeDocument(r.Context(), doc, content)
 	var dup *storage.DuplicateDocumentError
 	var quota *storage.QuotaExceededError
 	switch {
@@ -217,18 +243,6 @@ func (s *Server) queueUpload(w http.ResponseWriter, r *http.Request, doc storage
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal", "could not store document")
 		return
-	}
-	// Row first, original second: if the put fails the row is dropped so no
-	// pending document points at nothing. A crash in between leaves a row the
-	// worker fails permanently ("original is missing") and the user can delete.
-	if err := s.deps.Objects.Put(r.Context(), doc.ObjectKey, doc.Mime, bytes.NewReader(content), int64(len(content))); err != nil {
-		s.deps.Log.Error("store original failed", "document", doc.ID, "err", err)
-		_ = s.deps.Docs.Delete(context.WithoutCancel(r.Context()), doc.ID, doc.UserID)
-		writeError(w, http.StatusInternalServerError, "internal", "could not store document")
-		return
-	}
-	if s.deps.IngestWake != nil {
-		s.deps.IngestWake()
 	}
 	writeJSON(w, http.StatusAccepted, documentToJSON(created))
 }
@@ -320,24 +334,29 @@ func (s *Server) handleDeleteDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not load document")
 		return
 	}
-	// Best-effort cleanup of the derived data; the row is removed either
-	// way so the document disappears from the UI.
-	if s.deps.Vectors != nil {
-		if err := s.deps.Vectors.DeleteDocument(r.Context(), docID); err != nil {
-			s.deps.Log.Error("weaviate delete failed", "document", docID, "err", err)
-		}
-	}
-	if s.deps.Objects != nil {
-		if err := s.deps.Objects.Delete(r.Context(), doc.ObjectKey); err != nil {
-			s.deps.Log.Error("object delete failed", "key", doc.ObjectKey, "err", err)
-		}
-		_ = s.deps.Objects.Delete(r.Context(), rag.ParsedObjectKey(doc.ObjectKey))
-	}
-	if err := s.deps.Docs.Delete(r.Context(), docID, userID); err != nil {
+	if err := s.removeDocument(r.Context(), doc); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not delete document")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeDocument deletes a document's derived data (vectors, parsed and
+// original objects) best-effort, then its row; the row is removed either way
+// so the document disappears from the UI.
+func (s *Server) removeDocument(ctx context.Context, doc storage.Document) error {
+	if s.deps.Vectors != nil {
+		if err := s.deps.Vectors.DeleteDocument(ctx, doc.ID); err != nil {
+			s.deps.Log.Error("weaviate delete failed", "document", doc.ID, "err", err)
+		}
+	}
+	if s.deps.Objects != nil {
+		if err := s.deps.Objects.Delete(ctx, doc.ObjectKey); err != nil {
+			s.deps.Log.Error("object delete failed", "key", doc.ObjectKey, "err", err)
+		}
+		_ = s.deps.Objects.Delete(ctx, rag.ParsedObjectKey(doc.ObjectKey))
+	}
+	return s.deps.Docs.Delete(ctx, doc.ID, doc.UserID)
 }
 
 func (s *Server) handleGetDocumentContent(w http.ResponseWriter, r *http.Request) {
