@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -166,6 +167,9 @@ type auditCase struct {
 var privilegedCases = []auditCase{
 	{"admin list users", "GET", "/api/admin/users", "admin", nil, "admin", "users", "list", ""},
 	{"admin update role", "PATCH", "/api/admin/users/user-2/role", "admin", map[string]string{"role": "admin"}, "admin", "rbac", "update_role", "target=user-2, new_role=admin"},
+	{"admin set budget", "PUT", "/api/admin/users/user-2/budget", "admin", map[string]any{}, "admin", "budget", "update_budget", "target=user-2"},
+	{"admin suspend", "POST", "/api/admin/users/user-2/suspend", "admin", map[string]any{}, "admin", "budget", "suspend", "target=user-2"},
+	{"admin unsuspend", "POST", "/api/admin/users/user-2/unsuspend", "admin", nil, "admin", "budget", "unsuspend", "target=user-2"},
 	{"admin list audits", "GET", "/api/admin/audits", "admin", nil, "admin", "audits", "list", ""},
 	{"admin stats", "GET", "/api/admin/stats", "admin", nil, "admin", "stats", "view", ""},
 	{"admin list models", "GET", "/api/admin/models", "admin", nil, "admin", "models", "list", ""},
@@ -201,7 +205,7 @@ func TestPrivilegedRoutesAudited(t *testing.T) {
 			if c.as == "admin" {
 				token, wantActor = f.adminToken, "admin-1"
 			}
-			reqID := "audit-case-" + string(rune('a'+i)) + "-0001"
+			reqID := fmt.Sprintf("audit-case-%03d-0001", i)
 			f.call(c.method, c.path, token, reqID, c.body)
 
 			rows := f.audits.byRequest(reqID)

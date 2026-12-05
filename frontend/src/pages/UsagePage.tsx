@@ -34,6 +34,7 @@ import {
 import { ApiError, apiFetch } from "@/lib/api";
 import type { UsageSummary } from "@/lib/types";
 import { formatEngineOrToolName, kindDescription, kindLabel } from "@/lib/usageKinds";
+import { BudgetMeter } from "@/features/usage/BudgetMeter";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -426,6 +427,8 @@ export function UsagePage() {
               <span>Last {days} days</span>
             </div>
           </div>
+
+          <BudgetMeter />
 
           {/* Loading Skeletons */}
           {isLoading && (

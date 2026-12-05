@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -76,6 +77,10 @@ type Config struct {
 	// bots do not count toward the limit).
 	MaxBotsPerUser int
 
+	// Budget holds the default per-user spend caps and the warning
+	// threshold; admins override caps per user.
+	Budget BudgetConfig
+
 	// Bot runner: the in-process worker that drains the bot_runs queue.
 	// Enabled defaults on (the queue is simply never drained when off);
 	// Concurrency caps runs executing or parked-for-approval at once;
@@ -124,6 +129,18 @@ type Config struct {
 	// is provided, the built-in web_search tool is registered.
 	WebSearch                websearch.Config
 	WebSearchRequireApproval bool
+}
+
+// BudgetConfig is the default per-user spend policy. Zero means unlimited;
+// a user's stored override beats these. USD caps are whole micro-USD.
+type BudgetConfig struct {
+	DailyTokens     int64
+	MonthlyTokens   int64
+	DailyMicroUSD   int64
+	MonthlyMicroUSD int64
+	// WarnPercent is the share of a cap (1..100) at which clients start
+	// warning that the budget is nearly spent.
+	WarnPercent int
 }
 
 type RAGConfig struct {
@@ -265,6 +282,10 @@ func Load() (Config, error) {
 	}
 	if botFileMaxBytes <= 0 {
 		botFileMaxBytes = 262144
+	}
+	budget, err := loadBudget()
+	if err != nil {
+		return Config{}, err
 	}
 	dims, err := envInt("EMBEDDING_DIMS", 768)
 	if err != nil {
@@ -492,6 +513,7 @@ func Load() (Config, error) {
 		ToolAllowPrivateHosts: envBool("TOOL_ALLOW_PRIVATE_HOSTS", false),
 		MaxToolsPerUser:       maxTools,
 		MaxBotsPerUser:        maxBots,
+		Budget:                budget,
 
 		BotRunnerEnabled:      envBool("BOT_RUNNER_ENABLED", true),
 		BotRunnerConcurrency:  botConc,
@@ -600,6 +622,60 @@ func (c Config) VaultRing() (*vault.Ring, error) {
 		vault.Key{ID: c.CredentialEncryptionKeyID, Secret: c.CredentialEncryptionKey},
 		c.CredentialEncryptionKeyPrevious...,
 	)
+}
+
+func loadBudget() (BudgetConfig, error) {
+	var b BudgetConfig
+	for _, f := range []struct {
+		key string
+		dst *int64
+	}{
+		{"BUDGET_DEFAULT_DAILY_TOKENS", &b.DailyTokens},
+		{"BUDGET_DEFAULT_MONTHLY_TOKENS", &b.MonthlyTokens},
+	} {
+		n, err := envNonNegInt64(f.key)
+		if err != nil {
+			return BudgetConfig{}, err
+		}
+		*f.dst = n
+	}
+	for _, f := range []struct {
+		key string
+		dst *int64
+	}{
+		{"BUDGET_DEFAULT_DAILY_USD", &b.DailyMicroUSD},
+		{"BUDGET_DEFAULT_MONTHLY_USD", &b.MonthlyMicroUSD},
+	} {
+		usd, err := envFloat(f.key, 0)
+		if err != nil {
+			return BudgetConfig{}, err
+		}
+		if usd < 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
+			return BudgetConfig{}, fmt.Errorf("invalid %s: %q (want a non-negative number)", f.key, os.Getenv(f.key))
+		}
+		*f.dst = int64(math.Round(usd * 1e6))
+	}
+	warn, err := envInt("BUDGET_WARN_PERCENT", 80)
+	if err != nil {
+		return BudgetConfig{}, err
+	}
+	if warn < 1 || warn > 100 {
+		return BudgetConfig{}, fmt.Errorf("invalid BUDGET_WARN_PERCENT: %d (want 1..100)", warn)
+	}
+	b.WarnPercent = warn
+	return b, nil
+}
+
+func envNonNegInt64(key string) (int64, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid %s: %q (want a non-negative integer)", key, v)
+	}
+	return n, nil
 }
 
 func env(key, def string) string {

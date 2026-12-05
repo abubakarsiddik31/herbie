@@ -37,6 +37,12 @@ func (s *Server) handleContinue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	spec := s.runSpecFor(ctx, conv)
+	releaseBudget, ok := s.admitRun(w, ctx, userID, &spec)
+	if !ok {
+		return
+	}
+	defer releaseBudget()
 
 	rows, err := s.deps.Msgs.ForConversation(ctx, convID, userID)
 	if err != nil {
@@ -68,7 +74,6 @@ func (s *Server) handleContinue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "nothing_to_continue", "the last answer is not an interrupted response")
 		return
 	}
-	spec := s.runSpecFor(ctx, conv)
 	s.unarchiveForTurn(ctx, conv)
 	s.runTurn(ctx, userID, convID, projectScope(conv), spec, conv.BotID,
 		historyFrom(path, len(path)), "Continue the interrupted answer from where it stopped. Output only the continuation.",

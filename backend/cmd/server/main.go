@@ -284,6 +284,8 @@ func main() {
 		titles = chat.NewTitleGenerator(registry, cfg.TitleModel)
 	}
 
+	usageStore := storage.NewUsage(pool)
+
 	readyChecks := []health.Check{
 		{Name: "postgres", Hard: true, Ping: pool.Ping},
 		{Name: "weaviate", Hard: cfg.RAG.Enabled, Ping: vs.Ready},
@@ -320,7 +322,9 @@ func main() {
 		Profiles:         users,
 		Users:            users,
 		Memories:         storage.NewMemories(pool),
-		Usage:            storage.NewUsage(pool),
+		Usage:            usageStore,
+		Spend:            usageStore,
+		Budgets:          storage.NewBudgets(pool),
 		Tools:            storage.NewTools(pool),
 		Pending:          storage.NewPendingCalls(pool),
 		Bots:             storage.NewBots(pool),
