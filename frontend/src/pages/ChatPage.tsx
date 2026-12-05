@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -41,6 +41,8 @@ import {
 } from "lucide-react";
 import { ApiError, apiFetch } from "@/lib/api";
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGES_PER_MESSAGE, readImageFiles, type PendingImage } from "@/lib/images";
+import { GeneratedImages } from "@/features/images/GeneratedImages";
+import { fetchPendingImage } from "@/features/images/useImages";
 import {
   type AttachedFile,
   MAX_ATTACHED_FILES,
@@ -137,6 +139,7 @@ function toChatMessage(m: ChatMessage): ChatMessage {
     createdAt: m.createdAt,
     usage: m.usage,
     images: m.images,
+    generatedImages: m.generatedImages,
     sources: m.sources,
     branch: m.branch,
     replyToId: m.replyToId,
@@ -279,6 +282,22 @@ export function ChatPage() {
       }, 0);
     }
   }, [searchParams, setSearchParams]);
+
+  const attachPendingImage = useCallback((img: PendingImage) => {
+    setAttachments((prev) => [...prev, img].slice(0, MAX_IMAGES_PER_MESSAGE));
+    setTimeout(() => textareaRef.current?.focus(), 0);
+  }, []);
+
+  // Deep link from the gallery: ?attachImage=<id> puts that image in the composer.
+  const attachImageId = searchParams.get("attachImage");
+  useEffect(() => {
+    if (!attachImageId) return;
+    searchParams.delete("attachImage");
+    setSearchParams(searchParams, { replace: true });
+    fetchPendingImage(attachImageId)
+      .then(attachPendingImage)
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Could not attach the image"));
+  }, [attachImageId, searchParams, setSearchParams, attachPendingImage]);
 
   const detectedApp = useMemo(() => {
     const match = input.match(/@([a-zA-Z0-9_-]+)/);
@@ -1351,6 +1370,9 @@ export function ChatPage() {
                               </div>
                             );
                           })()}
+                          {!m.streaming && (
+                            <GeneratedImages images={m.generatedImages} onUseAsInput={attachPendingImage} />
+                          )}
                           {m.error && <p className="text-destructive text-sm">{m.error}</p>}
                           {m.truncated && (
                             <div className="flex flex-wrap items-center gap-2">

@@ -13,6 +13,7 @@ import {
   Gauge,
   GitBranch,
   Globe,
+  ImageIcon,
   LogOut,
   MessageSquare,
   MoreHorizontal,
@@ -828,6 +829,20 @@ export function AppSidebar() {
               </div>
             )}
           </div>
+
+          <Link
+            to="/gallery"
+            onClick={() => setMobileOpen(false)}
+            className={cn(
+              "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+              isNavActive("/gallery")
+                ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold"
+                : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+            )}
+          >
+            <ImageIcon className="size-3.5 shrink-0" />
+            <span className="flex-1">Gallery</span>
+          </Link>
 
           <Link
             to="/tools"

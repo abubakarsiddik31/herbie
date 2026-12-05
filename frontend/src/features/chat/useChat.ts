@@ -79,6 +79,9 @@ const toolLabels: Record<string, string> = {
   search_documents: "searching documents",
   list_documents: "listing documents",
   read_document: "reading document",
+  generate_image: "creating image",
+  edit_image: "editing image",
+  view_image: "looking at image",
 };
 
 function toolLabel(name?: string): string {

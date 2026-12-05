@@ -128,6 +128,11 @@ function renderSidebar(initialPath = "/chat/conv-1") {
 }
 
 describe("AppSidebar", () => {
+  it("links to the image gallery", async () => {
+    renderSidebar();
+    expect(await screen.findByRole("link", { name: /Gallery/ })).toHaveAttribute("href", "/gallery");
+  });
+
   it("cleans file conversation titles and does not show raw file wrappers", async () => {
     renderSidebar();
 
