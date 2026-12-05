@@ -139,6 +139,12 @@ type RAGConfig struct {
 	EmbedBatchSize     int
 	EmbeddingInputRate float64
 	MaxUploadBytes     int64
+	// Per-user stored-document quotas (0 = unlimited) and the ingestion queue.
+	MaxDocsPerUser     int
+	MaxDocBytesPerUser int64
+	IngestMaxAttempts  int
+	IngestWorkers      int
+	IngestBackoffBase  time.Duration
 
 	RetrievalAlpha          float64
 	RetrieveMult            int
@@ -508,6 +514,11 @@ func Load() (Config, error) {
 			EmbedBatchSize:     batch,
 			EmbeddingInputRate: embedRate,
 			MaxUploadBytes:     envInt64("MAX_UPLOAD_BYTES", 20<<20),
+			MaxDocsPerUser:     envIntOr("MAX_DOCS_PER_USER", 500),
+			MaxDocBytesPerUser: envInt64("MAX_DOC_BYTES_PER_USER", 1<<30),
+			IngestMaxAttempts:  envIntOr("INGEST_MAX_ATTEMPTS", 4),
+			IngestWorkers:      envIntOr("INGEST_WORKERS", 2),
+			IngestBackoffBase:  time.Duration(envIntOr("INGEST_BACKOFF_SECONDS", 30)) * time.Second,
 
 			RetrievalAlpha:          alpha,
 			RetrieveMult:            retrieveMult,
