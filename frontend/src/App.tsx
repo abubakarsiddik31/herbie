@@ -16,6 +16,7 @@ import { PreferencesPage } from "@/pages/PreferencesPage";
 import { SharedPage } from "@/pages/SharedPage";
 import { ChatPage } from "@/pages/ChatPage";
 import { ToolsPage } from "@/pages/ToolsPage";
+import { ConnectorsPage } from "@/pages/ConnectorsPage";
 import { GalleryPage } from "@/pages/GalleryPage";
 import { UsagePage } from "@/pages/UsagePage";
 import { AdminBudgetsPage } from "@/features/admin/AdminBudgetsPage";
@@ -89,6 +90,7 @@ export default function App() {
               <Route path="/bots" element={<BotsPage />} />
               <Route path="/bots/:botId" element={<BotPage />} />
               <Route path="/gallery" element={<GalleryPage />} />
+              <Route path="/connectors" element={<ConnectorsPage />} />
               <Route path="/tools" element={<ToolsPage />} />
               <Route path="/usage" element={<UsagePage />} />
               <Route path="/admin/budgets" element={<AdminBudgetsPage />} />

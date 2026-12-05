@@ -9,7 +9,7 @@ export interface ChatApp {
   mention: string;
   description: string;
   type: "oauth" | "builtin" | "workflow" | "custom_tool" | "mcp";
-  iconName: "calendar" | "github" | "slack" | "globe" | "workflow" | "wrench";
+  iconName: "calendar" | "github" | "slack" | "globe" | "workflow" | "wrench" | "drive" | "mail";
   connected: boolean;
   connectedVia?: "oauth" | "mcp" | "both";
   mcpServerId?: string;
@@ -77,6 +77,21 @@ export function useChatApps() {
       configured: slk ? slk.configured : true,
       requiresConnection: true,
     });
+
+    for (const g of [
+      { id: "google_drive", name: "Google Drive", mention: "drive", description: "Search and read Drive files, or import them for retrieval", iconName: "drive" as const },
+      { id: "gmail", name: "Gmail", mention: "gmail", description: "Search and read recent mail (read-only)", iconName: "mail" as const },
+    ]) {
+      const prov = oauthProviders?.find((p) => p.id === g.id);
+      list.push({
+        ...g,
+        type: "oauth",
+        connected: !!prov?.connected,
+        connectedVia: prov?.connectedVia,
+        configured: prov ? prov.configured : true,
+        requiresConnection: true,
+      });
+    }
 
     // 4. Web Search (Built-in)
     list.push({

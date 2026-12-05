@@ -259,8 +259,13 @@ export function ChatPage() {
     const connected = searchParams.get("connected");
     const error = searchParams.get("error");
     if (connected) {
-      const appName = connected === "google_calendar" ? "Google Calendar" : connected.toUpperCase();
-      toast.success(`${appName} connected successfully! You can now use @${connected === "google_calendar" ? "calendar" : connected}.`);
+      const named: Record<string, [string, string]> = {
+        google_calendar: ["Google Calendar", "calendar"],
+        google_drive: ["Google Drive", "drive"],
+        gmail: ["Gmail", "gmail"],
+      };
+      const [appName, mention] = named[connected] ?? [connected.toUpperCase(), connected];
+      toast.success(`${appName} connected successfully! You can now use @${mention}.`);
       searchParams.delete("connected");
       setSearchParams(searchParams, { replace: true });
     } else if (error) {

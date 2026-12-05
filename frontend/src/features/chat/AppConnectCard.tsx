@@ -18,7 +18,7 @@ export interface AppConnectCardProps {
 
 const PROVIDER_METADATA: Record<
   string,
-  { name: string; description: string; icon: "calendar" | "github" | "slack" }
+  { name: string; description: string; icon: "calendar" | "github" | "slack" | "drive" | "mail" }
 > = {
   google_calendar: {
     name: "Google Calendar",
@@ -30,12 +30,24 @@ const PROVIDER_METADATA: Record<
     description: "Allow Herbie to search repositories, view pull requests, and file issues.",
     icon: "github",
   },
+  google_drive: {
+    name: "Google Drive",
+    description: "Allow Herbie to search and read your Drive files (read-only).",
+    icon: "drive",
+  },
+  gmail: {
+    name: "Gmail",
+    description: "Allow Herbie to search and read your recent mail (read-only).",
+    icon: "mail",
+  },
   slack: {
     name: "Slack",
     description: "Allow Herbie to send notifications and post updates to your Slack channels.",
     icon: "slack",
   },
 };
+
+const GOOGLE_PROVIDERS = ["google_calendar", "google_drive", "gmail"];
 
 export function AppConnectCard({ providerId, className, returnTo }: AppConnectCardProps) {
   const { data: providers } = useToolOAuthProviders();
@@ -152,7 +164,7 @@ export function AppConnectCard({ providerId, className, returnTo }: AppConnectCa
             <span>Configure</span>
           </Button>
 
-          {providerId === "google_calendar" ? (
+          {GOOGLE_PROVIDERS.includes(providerId) ? (
             <Button
               size="xs"
               variant="default"
@@ -160,7 +172,7 @@ export function AppConnectCard({ providerId, className, returnTo }: AppConnectCa
               className="gap-1.5 text-xs font-medium shadow-xs h-7"
             >
               <ExternalLink className="size-3" />
-              <span>Connect Google Calendar</span>
+              <span>Connect {meta.name}</span>
             </Button>
           ) : (
             <>
