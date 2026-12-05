@@ -1005,7 +1005,7 @@ func (s *Server) mcpTools(ctx context.Context, userID string) ([]tool.Tool[chat.
 										CallerID:     serverRecord.ID,
 										ToolName:     toolName,
 										Action:       "execute",
-										InputSummary: string(args),
+										InputSummary: auditArgsSummary(args),
 										Status:       status,
 										Error:        errStr,
 										DurationMs:   dur,
@@ -1533,6 +1533,13 @@ func (s *Server) persistFailure(ctx context.Context, userID, convID string, spec
 	if runError != nil {
 		partial = runError.Partial
 	}
+	// An output-guard block (moderation) makes the final assistant text
+	// policy-poisoned: it must not persist as a normal row, or later turns,
+	// shares and forks would reuse the blocked content. The streamed deltas
+	// are gone either way; dropping the row keeps it out of history.
+	if runError != nil && runError.Stage == golem.StagePolicy && partial != nil {
+		partial.Messages = dropBlockedAssistant(partial.Messages)
+	}
 	if partial != nil && len(partial.Messages) > 0 {
 		if newFrom < 0 {
 			newFrom = replayedPrefixLen(partial.Messages)
@@ -1555,6 +1562,20 @@ func (s *Server) persistFailure(ctx context.Context, userID, convID string, spec
 	}
 	_ = sink.event("error", map[string]string{"stage": stage, "message": message})
 	s.deps.Log.Error("chat run failed", "err", runErr)
+}
+
+// dropBlockedAssistant trims trailing assistant text messages from partial
+// evidence: when an output guard blocks the run, the blocked text is the
+// trailing assistant message and the evidence must end before it.
+func dropBlockedAssistant(msgs []model.Message) []model.Message {
+	for len(msgs) > 0 {
+		m := msgs[len(msgs)-1]
+		if m.Role != model.RoleAssistant || len(m.ToolCalls) > 0 || strings.TrimSpace(m.Content) == "" {
+			break
+		}
+		msgs = msgs[:len(msgs)-1]
+	}
+	return msgs
 }
 
 // persistRunResult reports what a persisted run added: the raw→persisted
@@ -1907,6 +1928,8 @@ func userMessage(err error) string {
 			return "The model produced a response format that could not be parsed."
 		case golem.StageCanceled:
 			return "The request was canceled."
+		case golem.StagePolicy:
+			return "The response was blocked by content moderation."
 		default:
 			return "the model run failed at the " + string(runErr.Stage) + " stage"
 		}

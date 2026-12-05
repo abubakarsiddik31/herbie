@@ -176,6 +176,13 @@ func (s *Server) recoverPanics(next http.Handler) http.Handler {
 			)
 			sw := findStatusWriter(w)
 			if sw != nil && sw.wrote {
+				// Headers are gone — the client keeps whatever status was
+				// sent — but the request genuinely failed, so metrics and
+				// logs must record the 500 instead of the stale 200 (L-06).
+				sw.status = http.StatusInternalServerError
+				if sw.errCode == "" {
+					sw.errCode = "internal"
+				}
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "internal", "internal server error")

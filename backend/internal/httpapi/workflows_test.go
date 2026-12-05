@@ -96,16 +96,29 @@ func (f *fakeWorkflowStore) Rollback(ctx context.Context, id, userID string, ver
 	return f.Update(ctx, id, userID, storage.WorkflowPatch{Nodes: &v.Nodes, Edges: &v.Edges, VersionNote: fmt.Sprintf("rollback to v%d", version)})
 }
 
-func (f *fakeWorkflowStore) ListScheduled(context.Context) ([]storage.Workflow, error) {
+func (f *fakeWorkflowStore) ListScheduled(context.Context) ([]storage.ScheduledWorkflow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []storage.Workflow
+	var out []storage.ScheduledWorkflow
 	for _, w := range f.workflows {
-		if w.IsActive && w.TriggerType == "schedule" {
-			out = append(out, w)
+		if w.IsActive && w.TriggerType == "schedule" && strings.TrimSpace(w.ScheduleCron) != "" {
+			out = append(out, storage.ScheduledWorkflow{
+				ID: w.ID, ScheduleCron: w.ScheduleCron, ScheduleTimezone: w.ScheduleTimezone,
+				LastScheduledAt: w.LastScheduledAt, CreatedAt: w.CreatedAt,
+			})
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeWorkflowStore) GetByID(_ context.Context, id string) (storage.Workflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w, ok := f.workflows[id]
+	if !ok {
+		return storage.Workflow{}, storage.ErrNotFound
+	}
+	return w, nil
 }
 
 func (f *fakeWorkflowStore) ClaimScheduled(_ context.Context, id string, prev *time.Time, now time.Time) (bool, error) {

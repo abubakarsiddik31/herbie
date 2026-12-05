@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,19 @@ func NewAudits(pool *pgxpool.Pool) *Audits {
 	return &Audits{pool: pool}
 }
 
+// truncateUTF8 cuts s to at most max bytes without splitting a UTF-8
+// sequence: Postgres rejects invalid UTF-8 outright, so a byte-cut summary
+// with a multibyte character at the boundary would lose the whole audit row.
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
 const auditColumns = `id, COALESCE(user_id::text, ''), caller_type, caller_id, tool_name, action,
 	input_summary, output_summary, status, error, duration_ms, created_at, request_id`
 
@@ -67,12 +81,8 @@ func (a *Audits) RecordToolAudit(ctx context.Context, log ToolAuditLog) error {
 	if log.RequestID == "" {
 		log.RequestID = reqid.From(ctx)
 	}
-	if len(log.InputSummary) > 2000 {
-		log.InputSummary = log.InputSummary[:2000]
-	}
-	if len(log.OutputSummary) > 2000 {
-		log.OutputSummary = log.OutputSummary[:2000]
-	}
+	log.InputSummary = truncateUTF8(log.InputSummary, 2000)
+	log.OutputSummary = truncateUTF8(log.OutputSummary, 2000)
 
 	_, err := a.pool.Exec(ctx,
 		`INSERT INTO tool_audit_logs (id, user_id, caller_type, caller_id, tool_name, action, input_summary, output_summary, status, error, duration_ms, created_at, request_id)

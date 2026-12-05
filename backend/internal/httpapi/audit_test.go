@@ -484,3 +484,40 @@ func f(m interface{ HandleFunc(string, any) }) { m.HandleFunc("GET /api/admin/oo
 		t.Fatal("detector missed a direct admin registration")
 	}
 }
+
+// S-08: tool-call arguments must reach the audit trail as argument key
+// names, never as their raw values: user text and passed-on tokens used to
+// be persisted forever.
+func TestAuditArgsSummaryCarriesKeysNotValues(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		want string
+	}{
+		{"object keys", `{"query":"the user secret text","token":"sk-live-123"}`, "args=query,token"},
+		{"empty object", `{}`, "args={}"},
+		{"empty args", ``, ""},
+		{"not an object", `[1,2,3]`, "args=<unparsed>"},
+		{"trailing junk", `{"city":"paris"}x`, "args=city"},
+	}
+	for _, tc := range cases {
+		if got := auditArgsSummary([]byte(tc.args)); got != tc.want {
+			t.Fatalf("%s: auditArgsSummary = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := auditArgsSummary([]byte(`{"query":"the user secret text"}`)); strings.Contains(got, "secret") {
+		t.Fatalf("summary %q carries a value", got)
+	}
+}
+
+// L-03: the audit's body parsing must agree with decodeJSON's Decoder, so a
+// body with trailing junk that the handler APPLIES still yields field names.
+func TestAuditFieldNamesMatchHandlerParsing(t *testing.T) {
+	got := jsonFieldNames([]byte(`{"role":"admin"}x`))
+	if len(got) != 1 || got[0] != "role" {
+		t.Fatalf("fields = %v, want [role]", got)
+	}
+	if got := jsonFieldNames([]byte(`not json`)); got != nil {
+		t.Fatalf("non-object body = %v, want nil", got)
+	}
+}

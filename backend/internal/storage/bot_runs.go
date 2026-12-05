@@ -261,9 +261,36 @@ func (r *BotRuns) UpdateActivity(ctx context.Context, id string, activity []byte
 // start no longer describes a live attempt. Requeued waiting_approval runs
 // restart FRESH: the runner drops the conversation's still-pending calls and
 // re-asks from persisted history (see httpapi's bot runner).
-func (r *BotRuns) RecoverRunning(ctx context.Context) error {
-	_, err := r.pool.Exec(ctx, `UPDATE bot_runs SET status='queued', started_at=NULL WHERE status IN ('running','waiting_approval')`)
-	return err
+//
+// Runs whose attempt counter has spent maxAttempts fail instead of
+// requeueing, so a run that deterministically kills the process cannot
+// crash-loop forever (M3 — same rule as documents.RecoverProcessing).
+func (r *BotRuns) RecoverRunning(ctx context.Context, maxAttempts int) (requeued, failed int, err error) {
+	rows, err := r.pool.Query(ctx, `
+		UPDATE bot_runs SET
+		  status = CASE WHEN attempt >= $1 THEN 'failed' ELSE 'queued' END,
+		  error = CASE WHEN attempt >= $1 THEN 'run was interrupted and ran out of attempts' ELSE error END,
+		  retry_at = NULL,
+		  finished_at = CASE WHEN attempt >= $1 THEN now() ELSE finished_at END,
+		  started_at = NULL
+		WHERE status IN ('running','waiting_approval')
+		RETURNING status`, maxAttempts)
+	if err != nil {
+		return 0, 0, fmt.Errorf("recover running bot runs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st string
+		if err := rows.Scan(&st); err != nil {
+			return 0, 0, fmt.Errorf("recover running bot runs: %w", err)
+		}
+		if st == "failed" {
+			failed++
+		} else {
+			requeued++
+		}
+	}
+	return requeued, failed, rows.Err()
 }
 
 // HasActiveForConversation reports whether the conversation still has a run

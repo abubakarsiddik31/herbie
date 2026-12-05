@@ -113,7 +113,11 @@ func (s *Server) handleCreateMemory(w http.ResponseWriter, r *http.Request) {
 		in.Pinned = *req.Pinned
 	}
 	mem, created, err := s.deps.Memories.Create(r.Context(), userID, in)
-	if err != nil {
+	switch {
+	case errors.Is(err, storage.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "validation_error", "projectId is required for project scope")
+		return
+	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal", "could not create memory")
 		return
 	}
@@ -167,6 +171,8 @@ func (s *Server) handleUpdateMemory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "memory not found")
 	case errors.Is(err, storage.ErrDuplicate):
 		writeError(w, http.StatusConflict, "duplicate", "an identical memory already exists in that scope")
+	case errors.Is(err, storage.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "validation_error", "projectId is required for project scope")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal", "could not update memory")
 	default:

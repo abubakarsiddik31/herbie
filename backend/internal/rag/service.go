@@ -60,6 +60,10 @@ func (e *PermanentError) Unwrap() error { return e.Err }
 
 func permanent(err error) error { return &PermanentError{Err: err} }
 
+// Permanent marks an error as terminal: no retry can fix it. The queue uses
+// it to fail a document immediately instead of burning attempts.
+func Permanent(err error) error { return permanent(err) }
+
 // IsPermanent reports whether err, or anything it wraps, is a PermanentError.
 func IsPermanent(err error) bool {
 	var pe *PermanentError

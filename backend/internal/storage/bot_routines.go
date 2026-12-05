@@ -219,3 +219,33 @@ func (r *BotRoutines) SetLastRun(ctx context.Context, id string, at time.Time) e
 	}
 	return nil
 }
+
+// ClaimDue atomically claims one routine occurrence: last_run_at advances
+// from prev (the value the scheduler judged due) to now only for the caller
+// that wins the compare-and-swap, so two server instances tick the same
+// routine without double-enqueueing. ok=false means another instance (or
+// tick) already took the occurrence; ErrNotFound means the routine itself
+// is gone.
+func (r *BotRoutines) ClaimDue(ctx context.Context, id string, prev *time.Time, now time.Time) (bool, error) {
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE bot_routines SET last_run_at=$3
+		 WHERE id=$1 AND last_run_at IS NOT DISTINCT FROM $2`,
+		id, prev, now)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 1 {
+		return true, nil
+	}
+	// No row advanced: a lost CAS race (still due elsewhere) or a missing
+	// routine. The scheduler must tell them apart — a missing row is an
+	// error, not a silent skip.
+	var exists bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bot_routines WHERE id=$1)`, id).Scan(&exists); err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, ErrNotFound
+	}
+	return false, nil
+}

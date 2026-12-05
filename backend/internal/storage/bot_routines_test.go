@@ -243,3 +243,60 @@ func TestBotRoutinesWebhookTrigger(t *testing.T) {
 		t.Fatal("check constraint should reject unknown trigger types")
 	}
 }
+
+// M1: ClaimDue is a CAS on last_run_at — the first caller wins, a second
+// caller holding the stale value loses, and a NULL last_run_at can be
+// claimed exactly once.
+func TestBotRoutinesClaimDue(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	user, err := NewUsers(pool).Create(ctx, "bot-routines-claim@test.dev", "hash")
+	if errors.Is(err, auth.ErrEmailTaken) {
+		user, err = NewUsers(pool).ByEmail(ctx, "bot-routines-claim@test.dev")
+	}
+	if err != nil {
+		t.Fatalf("user setup: %v", err)
+	}
+	bot, err := NewBots(pool).Create(ctx, Bot{UserID: user.ID, Name: "Claim"})
+	if err != nil {
+		t.Fatalf("bot setup: %v", err)
+	}
+	store := NewBotRoutines(pool)
+	routine, err := store.Create(ctx, BotRoutine{
+		BotID: bot.ID, UserID: user.ID, Name: "claim race",
+		Schedule: "0 8 * * *", Prompt: "Run me.",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// First claim with prev=NULL wins; a second NULL-prev claim loses.
+	now := time.Now()
+	ok, err := store.ClaimDue(ctx, routine.ID, nil, now)
+	if err != nil || !ok {
+		t.Fatalf("first claim: ok=%v err=%v, want win", ok, err)
+	}
+	ok, err = store.ClaimDue(ctx, routine.ID, nil, now)
+	if err != nil || ok {
+		t.Fatalf("second NULL-prev claim: ok=%v err=%v, want loss", ok, err)
+	}
+
+	// With the stale prev the claim loses; with the fresh prev it wins.
+	got, err := store.Get(ctx, user.ID, routine.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	ok, err = store.ClaimDue(ctx, routine.ID, nil, time.Now())
+	if err != nil || ok {
+		t.Fatalf("stale claim after stamp: ok=%v err=%v, want loss", ok, err)
+	}
+	ok, err = store.ClaimDue(ctx, routine.ID, got.LastRunAt, time.Now())
+	if err != nil || !ok {
+		t.Fatalf("fresh claim: ok=%v err=%v, want win", ok, err)
+	}
+
+	// Unknown id reports not found through the false branch.
+	if _, err := store.ClaimDue(ctx, "00000000-0000-0000-0000-000000000000", nil, time.Now()); err == nil {
+		t.Fatal("claim of a missing routine must error")
+	}
+}

@@ -226,4 +226,10 @@ func TestWorkflowScheduleClaimIsExclusive(t *testing.T) {
 	if !first || second {
 		t.Fatalf("claim first=%v second=%v, want true/false", first, second)
 	}
+	// GetByID is owner-unscoped and returns the full graph for the claimed
+	// workflow (the scheduler loads the graph after the claim).
+	full, err := store.GetByID(ctx, wf.ID)
+	if err != nil || full.ID != wf.ID {
+		t.Fatalf("get by id: %v %+v", err, full)
+	}
 }

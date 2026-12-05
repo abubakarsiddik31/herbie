@@ -507,7 +507,7 @@ func TestBotRunApprovals(t *testing.T) {
 	granted, ok := byAction["approval_granted"]
 	if !ok || granted.ToolName != "get_weather" || granted.Status != "approved" ||
 		granted.CallerType != "chat_agent" || granted.CallerID != conv.ID ||
-		granted.InputSummary != `{"city":"x"}` || granted.UserID != "u-1" {
+		granted.InputSummary != `args=city` || granted.UserID != "u-1" {
 		t.Fatalf("approval_granted entry wrong: %+v", granted)
 	}
 	rejected, ok := byAction["approval_rejected"]
