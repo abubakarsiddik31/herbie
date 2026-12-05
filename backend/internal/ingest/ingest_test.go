@@ -17,12 +17,18 @@ type fakeQueue struct {
 	next      *storage.Document
 	completed []int
 	failed    []failCall
+	deferred  []deferCall
 }
 
 type failCall struct {
 	attempt int
 	retryAt *time.Time
 	msg     string
+}
+
+type deferCall struct {
+	attempt int
+	retryAt time.Time
 }
 
 func (q *fakeQueue) ClaimNext(context.Context) (*storage.Document, error) {
@@ -36,6 +42,10 @@ func (q *fakeQueue) CompleteIngest(_ context.Context, _ string, attempt, chunks 
 }
 func (q *fakeQueue) FailIngest(_ context.Context, _ string, attempt int, msg string, at *time.Time) (bool, error) {
 	q.failed = append(q.failed, failCall{attempt, at, msg})
+	return true, nil
+}
+func (q *fakeQueue) DeferIngest(_ context.Context, _ string, attempt int, retryAt time.Time) (bool, error) {
+	q.deferred = append(q.deferred, deferCall{attempt, retryAt})
 	return true, nil
 }
 func (q *fakeQueue) RecoverProcessing(context.Context, int) (int, int, error) { return 0, 0, nil }
@@ -100,6 +110,53 @@ func TestWorkerPermanentErrorSkipsRetries(t *testing.T) {
 	_, _ = newW(q, fakeIndexer{err: err}, nil).ProcessOne(context.Background())
 	if len(q.failed) != 1 || q.failed[0].retryAt != nil {
 		t.Fatalf("permanent error must fail immediately, got %+v", q.failed)
+	}
+}
+
+// A gated owner (suspended or over budget) must neither be extracted nor
+// embedded: the document is deferred without consuming an attempt, and no
+// usage is billed. Regression for the ingest-worker half of S-04.
+func TestWorkerGatedOwnerIsDeferredWithoutSpending(t *testing.T) {
+	q := &fakeQueue{next: &storage.Document{ID: "d", UserID: "u-1", Attempts: 1}}
+	w := newW(q, fakeIndexer{chunks: 3, usage: rag.EmbedUsage{InputTokens: 9}}, nil)
+	blocked := true
+	w.SetGate(func(context.Context, string) bool { return blocked })
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	w.now = func() time.Time { return now }
+
+	if ok, _ := w.ProcessOne(context.Background()); !ok {
+		t.Fatal("expected the claim")
+	}
+	if len(q.deferred) != 1 {
+		t.Fatalf("want a deferral, got %+v", q.deferred)
+	}
+	if q.deferred[0].attempt != 1 {
+		t.Fatalf("defer must pass the claimed attempt for the fence, got %+v", q.deferred[0])
+	}
+	if got := q.deferred[0].retryAt.Sub(now); got != 5*time.Minute {
+		t.Fatalf("defer retry = %v, want the 5m default", got)
+	}
+	if len(q.completed) != 0 || len(q.failed) != 0 {
+		t.Fatalf("gated doc must not complete or fail: %+v %+v", q.completed, q.failed)
+	}
+
+	// Once the gate lifts, the same document processes normally.
+	blocked = false
+	q.next = &storage.Document{ID: "d", UserID: "u-1", Attempts: 1}
+	if ok, _ := w.ProcessOne(context.Background()); !ok {
+		t.Fatal("expected a claim after unsuspension")
+	}
+	if len(q.completed) != 1 || len(q.deferred) != 1 {
+		t.Fatalf("post-gate processing = %+v %+v", q.completed, q.deferred)
+	}
+}
+
+// A nil gate (or no gate at all) must never block ingestion.
+func TestWorkerWithoutGateProcessesNormally(t *testing.T) {
+	q := &fakeQueue{next: &storage.Document{ID: "d", UserID: "u-1", Attempts: 1}}
+	w := newW(q, fakeIndexer{chunks: 1}, nil)
+	if ok, _ := w.ProcessOne(context.Background()); !ok || len(q.completed) != 1 {
+		t.Fatalf("ungated processing failed: ok=%v completed=%v", ok, q.completed)
 	}
 }
 

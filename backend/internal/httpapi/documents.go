@@ -129,6 +129,12 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
 		return
 	}
+	// Indexing spends OCR/embedding tokens, so a suspended or capped account
+	// cannot grow its corpus (same gate as attachments).
+	if d := s.budgetDenialFor(r.Context(), userID); d != nil {
+		writeBudgetDenial(w, d)
+		return
+	}
 	// Cap the whole body before parsing: an uncapped multipart spills
 	// multi-GB bodies into temp files before the size check ever runs.
 	maxBytes := s.deps.Cfg.RAG.MaxUploadBytes

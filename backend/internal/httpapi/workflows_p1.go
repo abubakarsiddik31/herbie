@@ -318,6 +318,7 @@ func (s *Server) StartWorkflowScheduler(parent context.Context) {
 		s.sweepStaleWorkflowRuns(parent)
 		lastSweep := time.Now()
 		for {
+			s.backfillWebhookSecrets(parent)
 			select {
 			case <-parent.Done():
 				return
@@ -352,12 +353,41 @@ func (s *Server) sweepStaleWorkflowRuns(ctx context.Context) {
 	}
 }
 
+// recordSkippedScheduledRun persists a "skipped" run row for a scheduled
+// occurrence that was refused before execution (suspended owner or exhausted
+// budget), so the run history shows why nothing happened. The occurrence is
+// already consumed by the claim, so the refusal is recorded, not retried.
+func (s *Server) recordSkippedScheduledRun(ctx context.Context, wf storage.Workflow, now time.Time, reason string) {
+	s.deps.Log.Warn("workflow scheduled run skipped", "workflow_id", wf.ID, "user_id", wf.UserID, "reason", reason)
+	input := map[string]any{
+		"scheduledAt": now.UTC().Format(timeRFC3339),
+		"schedule":    wf.ScheduleCron,
+		"timezone":    wf.ScheduleTimezone,
+	}
+	inputBytes, _ := json.Marshal(input)
+	finished := now
+	if _, err := s.deps.Workflows.CreateRun(ctx, storage.WorkflowRun{
+		WorkflowID:      wf.ID,
+		UserID:          wf.UserID,
+		Status:          "skipped",
+		TriggerSource:   "schedule",
+		InputData:       inputBytes,
+		WorkflowVersion: wf.Version,
+		Error:           &reason,
+		FinishedAt:      &finished,
+	}); err != nil {
+		s.deps.Log.Error("workflow skipped run record", "err", err, "workflow_id", wf.ID)
+	}
+}
+
 // fireDueWorkflows claims and launches every due scheduled workflow. The
 // concurrency slot is taken before the claim: a full semaphore or shutdown
 // leaves the occurrence for the next tick instead of consuming it, and the
 // ticker goroutine never waits behind a running workflow. The claim is a
 // compare-and-swap on last_scheduled_at, so only one server instance runs
-// each occurrence; the graph loads only after a successful claim (M2).
+// each occurrence; the graph loads only after a successful claim. Like
+// fireRoutine, a claimed occurrence is consumed either way: a suspended
+// owner or an exhausted budget skips the run instead of executing it.
 func (s *Server) fireDueWorkflows(ctx context.Context, now time.Time, sem chan struct{}) {
 	list, err := s.deps.Workflows.ListScheduled(ctx)
 	if err != nil {
@@ -382,13 +412,26 @@ func (s *Server) fireDueWorkflows(ctx context.Context, now time.Time, sem chan s
 			<-sem
 			continue // another instance fired this occurrence
 		}
-		go func(id string) {
+		loaded, err := s.deps.Workflows.GetByID(ctx, wf.ID)
+		if err != nil {
+			<-sem
+			s.deps.Log.Error("workflow scheduled load", "err", err, "workflow_id", wf.ID)
+			continue
+		}
+		// A claimed occurrence is consumed either way: a suspended owner or
+		// an exhausted budget records a skipped run instead of executing.
+		if _, suspended := s.suspended(ctx, loaded.UserID); suspended {
+			s.recordSkippedScheduledRun(ctx, loaded, now, "account suspended")
+			<-sem
+			continue
+		}
+		if denial := s.budgetDenialFor(ctx, loaded.UserID); denial != nil {
+			s.recordSkippedScheduledRun(ctx, loaded, now, denial.message)
+			<-sem
+			continue
+		}
+		go func(loaded storage.Workflow) {
 			defer func() { <-sem }()
-			loaded, err := s.deps.Workflows.GetByID(ctx, id)
-			if err != nil {
-				s.deps.Log.Error("workflow scheduled load", "err", err, "workflow_id", id)
-				return
-			}
 			rctx, cancel := context.WithTimeout(ctx, scheduledRunTimeout)
 			defer cancel()
 			input := map[string]any{
@@ -397,8 +440,8 @@ func (s *Server) fireDueWorkflows(ctx context.Context, now time.Time, sem chan s
 				"timezone":    loaded.ScheduleTimezone,
 			}
 			if _, err := s.runStoredWorkflow(rctx, loaded, loaded.Nodes, loaded.Edges, loaded.Version, input, "schedule", nil); err != nil {
-				s.deps.Log.Error("workflow scheduled run", "err", err, "workflow_id", id)
+				s.deps.Log.Error("workflow scheduled run", "err", err, "workflow_id", loaded.ID)
 			}
-		}(wf.ID)
+		}(loaded)
 	}
 }

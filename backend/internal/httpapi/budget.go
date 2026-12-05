@@ -319,6 +319,13 @@ func (s *Server) budgetBlocked(ctx context.Context, userID string) bool {
 	return s.budgetDenialFor(ctx, userID) != nil
 }
 
+// BudgetBlocked is the exported form used by background workers outside the
+// package (the document-ingest queue) to skip spend for suspended or
+// over-cap owners. Lookup failures read as open, like budgetBlocked.
+func (s *Server) BudgetBlocked(ctx context.Context, userID string) bool {
+	return s.budgetBlocked(ctx, userID)
+}
+
 // suspended reports whether the account is administratively suspended.
 // Lookup failures read as active so a DB blip does not lock everyone out;
 // run admission, which fails closed, still checks again.

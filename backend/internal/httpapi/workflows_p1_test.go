@@ -30,13 +30,13 @@ func wfDo(t *testing.T, h http.Handler, token, method, path string, body any) *h
 
 func graph(msg string) (any, any) {
 	return []any{
-			map[string]any{"id": "n1", "type": "manual", "name": "Start"},
-			map[string]any{"id": "n2", "type": "code_transform", "name": "Set", "data": map[string]any{
-				"fields": map[string]any{"msg": msg},
-			}},
-		}, []any{
-			map[string]any{"id": "e1", "source": "n1", "target": "n2"},
-		}
+		map[string]any{"id": "n1", "type": "manual", "name": "Start"},
+		map[string]any{"id": "n2", "type": "code_transform", "name": "Set", "data": map[string]any{
+			"fields": map[string]any{"msg": msg},
+		}},
+	}, []any{
+		map[string]any{"id": "e1", "source": "n1", "target": "n2"},
+	}
 }
 
 func TestWorkflowVersionRollbackAndReplayHTTP(t *testing.T) {

@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-local",
+  "description": "Least-privilege permissions for the bundled connect page in the main window. No `remote` block: pages served by the Herbie server (a remote origin) get NO IPC. No core:*, fs, shell, http or updater permissions: those plugins are used from Rust only.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": [
+    "allow-app-info",
+    "allow-report-ready",
+    "allow-get-server-url",
+    "allow-set-server-url",
+    "allow-clear-server-url",
+    "allow-secret-set",
+    "allow-secret-delete",
+    "allow-secret-exists"
+  ]
+}

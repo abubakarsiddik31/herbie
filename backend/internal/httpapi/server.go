@@ -203,7 +203,12 @@ type Server struct {
 	// bucket per client IP and one per verified routine token.
 	webhookIPLimiter    *ratelimit.Limiter
 	webhookTokenLimiter *ratelimit.Limiter
-	trustedProxies      []netip.Prefix
+	// wfWebhookIPLimiter/wfWebhookSlugLimiter throttle the public workflow
+	// webhook endpoint: one bucket per client IP (charged before the slug
+	// lookup) and one per verified workflow.
+	wfWebhookIPLimiter   *ratelimit.Limiter
+	wfWebhookSlugLimiter *ratelimit.Limiter
+	trustedProxies       []netip.Prefix
 	// bud holds the in-process budget reservations and suspension cache;
 	// like runs, it assumes a single server instance.
 	bud budgetRuntime
@@ -241,6 +246,8 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.authLimiter = ratelimit.New(deps.Cfg.AuthRateLimitMax, deps.Cfg.AuthRateLimitWindow)
 	s.webhookIPLimiter = ratelimit.New(routineWebhookIPMax, routineWebhookWindow)
 	s.webhookTokenLimiter = ratelimit.New(routineWebhookTokenMax, routineWebhookWindow)
+	s.wfWebhookIPLimiter = ratelimit.New(wfWebhookIPMax, wfWebhookWindow)
+	s.wfWebhookSlugLimiter = ratelimit.New(wfWebhookSlugMax, wfWebhookWindow)
 	for _, raw := range deps.Cfg.TrustedProxies {
 		prefix, err := netip.ParsePrefix(raw)
 		if err != nil {
@@ -385,6 +392,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("GET /api/workflows/{id}/versions", s.handleListWorkflowVersions)
 	authed.HandleFunc("GET /api/workflows/{id}/versions/{version}", s.handleGetWorkflowVersion)
 	authed.HandleFunc("POST /api/workflows/{id}/rollback", s.handleRollbackWorkflow)
+	authed.HandleFunc("POST /api/workflows/{id}/webhook/regenerate", s.handleRegenerateWorkflowWebhook)
 	authed.HandleFunc("GET /api/workflow-credentials", s.handleListWorkflowCredentials)
 	s.privileged(authed, "POST /api/workflow-credentials", auditSpec{CallerType: "vault", Tool: "workflow_credential", Action: "create", BodyFields: true, ResultID: true}, http.HandlerFunc(s.handleCreateWorkflowCredential))
 	s.privileged(authed, "DELETE /api/workflow-credentials/{id}", auditSpec{CallerType: "vault", Tool: "workflow_credential", Action: "delete", PathValues: []string{"id"}}, http.HandlerFunc(s.handleDeleteWorkflowCredential))

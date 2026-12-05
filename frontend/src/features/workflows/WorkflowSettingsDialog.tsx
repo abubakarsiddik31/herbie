@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Copy, History, Settings2, ShieldCheck } from "lucide-react";
+import { Copy, History, RefreshCw, Settings2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,7 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { useRollbackWorkflow, useWorkflowVersions } from "./useWorkflows";
+import { useRegenerateWorkflowWebhook, useRollbackWorkflow, useWorkflowVersions } from "./useWorkflows";
 import type { Workflow } from "@/lib/types";
 
 interface WorkflowSettingsDialogProps {
@@ -33,8 +33,6 @@ export function WorkflowSettingsDialog({
   const [description, setDescription] = useState(workflow.description);
   const [isActive, setIsActive] = useState(workflow.isActive);
   const [triggerType, setTriggerType] = useState(workflow.triggerType || "manual");
-  const [webhookSlug, setWebhookSlug] = useState(workflow.webhookSlug || "");
-  const [webhookSecret, setWebhookSecret] = useState(workflow.webhookSecret || "");
   const [exposeAsTool, setExposeAsTool] = useState(workflow.exposeAsTool);
   const [toolName, setToolName] = useState(workflow.toolName || "");
   const [toolDescription, setToolDescription] = useState(workflow.toolDescription || "");
@@ -46,6 +44,7 @@ export function WorkflowSettingsDialog({
   );
   const { data: versions } = useWorkflowVersions(workflow.id, open);
   const rollback = useRollbackWorkflow();
+  const regenerateWebhook = useRegenerateWorkflowWebhook();
 
   function handleRollback(version: number) {
     if (!window.confirm(`Restore the graph from v${version}? This creates a new version; nothing is lost.`)) return;
@@ -62,12 +61,26 @@ export function WorkflowSettingsDialog({
   }
 
   const apiBase = window.location.origin;
-  const webhookUrl = webhookSlug ? `${apiBase}/api/webhooks/${webhookSlug}` : "";
+  const webhookUrl = workflow.webhookSlug ? `${apiBase}/api/webhooks/${workflow.webhookSlug}` : "";
 
   function copyWebhookUrl() {
     if (!webhookUrl) return;
     navigator.clipboard.writeText(webhookUrl);
     toast.success("Webhook URL copied to clipboard");
+  }
+
+  function copyWebhookSecret() {
+    if (!workflow.webhookSecret) return;
+    navigator.clipboard.writeText(workflow.webhookSecret);
+    toast.success("Webhook secret copied to clipboard");
+  }
+
+  function handleRegenerateSecret() {
+    if (!window.confirm("Rotate the webhook secret? Callers using the old secret will stop working.")) return;
+    regenerateWebhook.mutate(workflow.id, {
+      onSuccess: () => toast.success("Webhook secret rotated"),
+      onError: (err) => toast.error(err instanceof Error ? err.message : "Rotation failed"),
+    });
   }
 
   function handleSave() {
@@ -79,14 +92,13 @@ export function WorkflowSettingsDialog({
       toast.error("Enter a cron schedule, e.g. 0 9 * * 1-5");
       return;
     }
-    const cleanSlug = webhookSlug.trim() ? webhookSlug.trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-") : null;
+    // Webhook slug and secret are generated server-side; the client never
+    // sends them.
     onSave({
       name: name.trim(),
       description: description.trim(),
       isActive,
       triggerType,
-      webhookSlug: cleanSlug,
-      webhookSecret: webhookSecret.trim(),
       exposeAsTool,
       toolName: toolName.trim(),
       toolDescription: toolDescription.trim(),
@@ -190,44 +202,49 @@ export function WorkflowSettingsDialog({
           )}
 
           {/* Webhook Configuration */}
-          <div className="space-y-3 rounded-lg border border-border p-3">
-            <p className="font-semibold text-foreground">Webhook Integration</p>
+          {triggerType === "webhook" && (
+            <div className="space-y-3 rounded-lg border border-border p-3">
+              <p className="font-semibold text-foreground">Webhook Integration</p>
+              <p className="text-[11px] text-muted-foreground">
+                The URL and secret are generated for you. Callers must send the secret in the
+                X-Webhook-Secret (or Authorization: Bearer) header.
+              </p>
 
-            <div className="space-y-1">
-              <Label htmlFor="wf-slug" className="text-xs">Webhook Slug</Label>
-              <Input
-                id="wf-slug"
-                value={webhookSlug}
-                onChange={(e) => setWebhookSlug(e.target.value)}
-                placeholder="e.g. github-alerts"
-                className="h-8 font-mono text-xs"
-              />
-            </div>
-
-            {webhookUrl && (
-              <div className="space-y-1">
-                <Label className="text-xs">Public Webhook URL</Label>
-                <div className="flex gap-1.5">
-                  <Input readOnly value={webhookUrl} className="h-8 font-mono text-[11px] bg-muted/40" />
-                  <Button variant="outline" size="icon-xs" onClick={copyWebhookUrl} className="size-8 shrink-0">
-                    <Copy className="size-3.5" />
-                  </Button>
+              {webhookUrl && (
+                <div className="space-y-1">
+                  <Label className="text-xs">Public Webhook URL</Label>
+                  <div className="flex gap-1.5">
+                    <Input readOnly value={webhookUrl} className="h-8 font-mono text-[11px] bg-muted/40" />
+                    <Button variant="outline" size="icon-xs" onClick={copyWebhookUrl} className="size-8 shrink-0">
+                      <Copy className="size-3.5" />
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="space-y-1">
-              <Label htmlFor="wf-secret" className="text-xs">Webhook Secret Token (optional)</Label>
-              <Input
-                id="wf-secret"
-                type="password"
-                value={webhookSecret}
-                onChange={(e) => setWebhookSecret(e.target.value)}
-                placeholder="Secret passed via X-Webhook-Secret header"
-                className="h-8 font-mono text-xs"
-              />
+              {workflow.webhookSecret && (
+                <div className="space-y-1">
+                  <Label className="text-xs">Webhook Secret</Label>
+                  <div className="flex gap-1.5">
+                    <Input readOnly type="password" value={workflow.webhookSecret} className="h-8 font-mono text-[11px] bg-muted/40" />
+                    <Button variant="outline" size="icon-xs" onClick={copyWebhookSecret} className="size-8 shrink-0">
+                      <Copy className="size-3.5" />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="icon-xs"
+                      onClick={handleRegenerateSecret}
+                      disabled={regenerateWebhook.isPending}
+                      className="size-8 shrink-0"
+                      title="Rotate secret"
+                    >
+                      <RefreshCw className="size-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
+          )}
 
           {/* Chatbot Agent Tool Bridge */}
           <div className="space-y-3 rounded-lg border border-border p-3">

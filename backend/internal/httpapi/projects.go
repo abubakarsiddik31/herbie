@@ -234,6 +234,13 @@ func (s *Server) handleUploadProjectFile(w http.ResponseWriter, r *http.Request)
 	userID, _ := userIDFrom(r.Context())
 	projectID := r.PathValue("id")
 
+	// Indexing spends OCR/embedding tokens, so a suspended or capped account
+	// cannot grow its corpus (same gate as attachments and library uploads).
+	if d := s.budgetDenialFor(r.Context(), userID); d != nil {
+		writeBudgetDenial(w, d)
+		return
+	}
+
 	if s.deps.Projects != nil {
 		_, err := s.deps.Projects.Get(r.Context(), projectID, userID)
 		if errors.Is(err, storage.ErrNotFound) {

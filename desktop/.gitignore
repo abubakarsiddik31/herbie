@@ -1,0 +1,10 @@
+target/
+node_modules/
+src-tauri/gen/
+# Never commit signing material.
+*.key
+*.p12
+*.pfx
+*.pem
+.env
+.env.*
