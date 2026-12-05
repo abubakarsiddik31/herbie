@@ -27,6 +27,12 @@ type SweepObjects interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// SweepImages tells the sweeper which generated-image ids still have a
+// gallery row. Optional: without it image objects are left alone.
+type SweepImages interface {
+	ExistingIDs(ctx context.Context, ids []string) (map[string]struct{}, error)
+}
+
 // SweepAudio expires voice-message clips that were recorded but never sent.
 type SweepAudio interface {
 	ExpireUnattached(ctx context.Context, before time.Time) ([]string, error)
@@ -48,6 +54,9 @@ type Sweeper struct {
 	Docs    SweepDocs
 	Vectors SweepVectors
 	Objects SweepObjects
+	// Images, when set, lets the sweeper reclaim <user>/images/<id>.<ext>
+	// objects whose gallery row is gone.
+	Images SweepImages
 	// Audio, when set, expires unsent voice clips older than AudioTTL
 	// (default 24h) and drops their objects.
 	Audio    SweepAudio
@@ -58,16 +67,30 @@ type Sweeper struct {
 }
 
 // DocIDFromKey extracts the document id from an object key laid out as
-// user/documents/<id>/<file> or user/projects/<project>/<id>/<file>.
+// user/documents/<id>/<file>, user/projects/<project>/<id>/<file> or
+// user/conversations/<conversation>/<id>/<file> (chat attachments).
 func DocIDFromKey(key string) (string, bool) {
 	seg := strings.Split(key, "/")
 	switch {
 	case len(seg) >= 4 && seg[1] == "documents":
 		return seg[2], true
-	case len(seg) >= 5 && seg[1] == "projects":
+	case len(seg) >= 5 && (seg[1] == "projects" || seg[1] == "conversations"):
 		return seg[3], true
 	}
 	return "", false
+}
+
+// ImageIDFromKey extracts the gallery image id from user/images/<id>.<ext>.
+func ImageIDFromKey(key string) (string, bool) {
+	seg := strings.Split(key, "/")
+	if len(seg) != 3 || seg[1] != "images" || seg[2] == "" {
+		return "", false
+	}
+	id := seg[2]
+	if i := strings.IndexByte(id, '.'); i > 0 {
+		id = id[:i]
+	}
+	return id, true
 }
 
 func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
@@ -104,25 +127,39 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepResult, error) {
 			return res, err
 		}
 		keyIDs := map[string]string{}
-		var ids []string
+		var ids, imageIDs []string
+		imageKeys := map[string]string{}
 		for _, o := range objs {
 			if id, ok := DocIDFromKey(o.Key); ok {
 				keyIDs[o.Key] = id
 				ids = append(ids, id)
+			} else if id, ok := ImageIDFromKey(o.Key); ok && s.Images != nil {
+				imageKeys[o.Key] = id
+				imageIDs = append(imageIDs, id)
 			}
 		}
 		have, err := s.Docs.ExistingIDs(ctx, ids)
 		if err != nil {
 			return res, err
 		}
+		haveImages := map[string]struct{}{}
+		if len(imageIDs) > 0 {
+			if haveImages, err = s.Images.ExistingIDs(ctx, imageIDs); err != nil {
+				return res, err
+			}
+		}
 		present := map[string]struct{}{}
 		for _, o := range objs {
 			present[o.Key] = struct{}{}
 			id, ok := keyIDs[o.Key]
+			exists := have
 			if !ok {
-				continue
+				if id, ok = imageKeys[o.Key]; !ok {
+					continue
+				}
+				exists = haveImages
 			}
-			if _, ok := have[id]; ok || now().Sub(o.LastModified) < s.Grace {
+			if _, ok := exists[id]; ok || now().Sub(o.LastModified) < s.Grace {
 				continue
 			}
 			if err := s.Objects.Delete(ctx, o.Key); err != nil {

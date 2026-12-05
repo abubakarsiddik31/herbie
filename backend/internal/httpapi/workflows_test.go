@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 )
 
 type fakeWorkflowStore struct {
+	mu          sync.Mutex
 	workflows   map[string]storage.Workflow
 	runs        map[string]storage.WorkflowRun
 	credentials map[string]storage.WorkflowCredential
@@ -39,6 +41,8 @@ func newFakeWorkflowStore() *fakeWorkflowStore {
 }
 
 func (f *fakeWorkflowStore) Create(_ context.Context, w storage.Workflow) (storage.Workflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if w.ID == "" {
 		w.ID = uuid.NewString()
 	}
@@ -57,6 +61,8 @@ func (f *fakeWorkflowStore) snapshot(w storage.Workflow, note string) {
 }
 
 func (f *fakeWorkflowStore) ListVersions(_ context.Context, id, userID string) ([]storage.WorkflowVersion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if w, ok := f.workflows[id]; !ok || w.UserID != userID {
 		return nil, nil
 	}
@@ -69,6 +75,8 @@ func (f *fakeWorkflowStore) ListVersions(_ context.Context, id, userID string) (
 }
 
 func (f *fakeWorkflowStore) GetVersion(_ context.Context, id, userID string, version int) (storage.WorkflowVersion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if w, ok := f.workflows[id]; !ok || w.UserID != userID {
 		return storage.WorkflowVersion{}, storage.ErrNotFound
 	}
@@ -89,6 +97,8 @@ func (f *fakeWorkflowStore) Rollback(ctx context.Context, id, userID string, ver
 }
 
 func (f *fakeWorkflowStore) ListScheduled(context.Context) ([]storage.Workflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var out []storage.Workflow
 	for _, w := range f.workflows {
 		if w.IsActive && w.TriggerType == "schedule" {
@@ -99,6 +109,8 @@ func (f *fakeWorkflowStore) ListScheduled(context.Context) ([]storage.Workflow, 
 }
 
 func (f *fakeWorkflowStore) ClaimScheduled(_ context.Context, id string, prev *time.Time, now time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	w, ok := f.workflows[id]
 	if !ok {
 		return false, nil
@@ -112,6 +124,8 @@ func (f *fakeWorkflowStore) ClaimScheduled(_ context.Context, id string, prev *t
 }
 
 func (f *fakeWorkflowStore) Get(_ context.Context, id, userID string) (storage.Workflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	w, ok := f.workflows[id]
 	if !ok || w.UserID != userID {
 		return storage.Workflow{}, storage.ErrNotFound
@@ -120,6 +134,8 @@ func (f *fakeWorkflowStore) Get(_ context.Context, id, userID string) (storage.W
 }
 
 func (f *fakeWorkflowStore) GetByWebhookSlug(_ context.Context, slug string) (storage.Workflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, w := range f.workflows {
 		if w.WebhookSlug != nil && *w.WebhookSlug == slug && w.IsActive {
 			return w, nil
@@ -129,6 +145,8 @@ func (f *fakeWorkflowStore) GetByWebhookSlug(_ context.Context, slug string) (st
 }
 
 func (f *fakeWorkflowStore) List(_ context.Context, userID string) ([]storage.Workflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var out []storage.Workflow
 	for _, w := range f.workflows {
 		if w.UserID == userID {
@@ -139,6 +157,8 @@ func (f *fakeWorkflowStore) List(_ context.Context, userID string) ([]storage.Wo
 }
 
 func (f *fakeWorkflowStore) ListActiveTools(_ context.Context, userID string) ([]storage.Workflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var out []storage.Workflow
 	for _, w := range f.workflows {
 		if w.UserID == userID && w.IsActive && w.ExposeAsTool {
@@ -149,6 +169,8 @@ func (f *fakeWorkflowStore) ListActiveTools(_ context.Context, userID string) ([
 }
 
 func (f *fakeWorkflowStore) Update(_ context.Context, id, userID string, patch storage.WorkflowPatch) (storage.Workflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	w, ok := f.workflows[id]
 	if !ok || w.UserID != userID {
 		return storage.Workflow{}, storage.ErrNotFound
@@ -188,6 +210,8 @@ func (f *fakeWorkflowStore) Update(_ context.Context, id, userID string, patch s
 }
 
 func (f *fakeWorkflowStore) Delete(_ context.Context, id, userID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	w, ok := f.workflows[id]
 	if !ok || w.UserID != userID {
 		return storage.ErrNotFound
@@ -197,6 +221,8 @@ func (f *fakeWorkflowStore) Delete(_ context.Context, id, userID string) error {
 }
 
 func (f *fakeWorkflowStore) CreateRun(_ context.Context, r storage.WorkflowRun) (storage.WorkflowRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if r.ID == "" {
 		r.ID = uuid.NewString()
 	}
@@ -206,6 +232,8 @@ func (f *fakeWorkflowStore) CreateRun(_ context.Context, r storage.WorkflowRun) 
 }
 
 func (f *fakeWorkflowStore) GetRun(_ context.Context, id, userID string) (storage.WorkflowRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	r, ok := f.runs[id]
 	if !ok || r.UserID != userID {
 		return storage.WorkflowRun{}, storage.ErrNotFound
@@ -214,6 +242,8 @@ func (f *fakeWorkflowStore) GetRun(_ context.Context, id, userID string) (storag
 }
 
 func (f *fakeWorkflowStore) ListRuns(_ context.Context, workflowID, userID string, _ int) ([]storage.WorkflowRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var out []storage.WorkflowRun
 	for _, r := range f.runs {
 		if r.WorkflowID == workflowID && r.UserID == userID {
@@ -223,7 +253,12 @@ func (f *fakeWorkflowStore) ListRuns(_ context.Context, workflowID, userID strin
 	return out, nil
 }
 
-func (f *fakeWorkflowStore) UpdateRun(_ context.Context, r storage.WorkflowRun) error {
+func (f *fakeWorkflowStore) UpdateRun(ctx context.Context, r storage.WorkflowRun) error {
+	if err := ctx.Err(); err != nil { // like pgx: a dead context writes nothing
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	existing, ok := f.runs[r.ID]
 	if !ok || existing.UserID != r.UserID {
 		return storage.ErrNotFound
@@ -238,7 +273,25 @@ func (f *fakeWorkflowStore) UpdateRun(_ context.Context, r storage.WorkflowRun) 
 	return nil
 }
 
+func (f *fakeWorkflowStore) FailStaleRuns(_ context.Context, cutoff time.Time) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var n int64
+	for id, r := range f.runs {
+		if r.Status == "running" && r.CreatedAt.Before(cutoff) {
+			r.Status = "failed"
+			msg := "interrupted: the run did not finish"
+			r.Error = &msg
+			f.runs[id] = r
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (f *fakeWorkflowStore) CreateCredential(_ context.Context, c storage.WorkflowCredential) (storage.WorkflowCredential, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if c.ID == "" {
 		c.ID = uuid.NewString()
 	}
@@ -249,6 +302,8 @@ func (f *fakeWorkflowStore) CreateCredential(_ context.Context, c storage.Workfl
 }
 
 func (f *fakeWorkflowStore) GetCredential(_ context.Context, id, userID string) (storage.WorkflowCredential, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	c, ok := f.credentials[id]
 	if !ok || c.UserID != userID {
 		return storage.WorkflowCredential{}, storage.ErrNotFound
@@ -257,6 +312,8 @@ func (f *fakeWorkflowStore) GetCredential(_ context.Context, id, userID string) 
 }
 
 func (f *fakeWorkflowStore) GetCredentialByProvider(_ context.Context, userID, provider string) (storage.WorkflowCredential, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, c := range f.credentials {
 		if c.UserID == userID && c.Provider == provider {
 			return c, nil
@@ -266,6 +323,8 @@ func (f *fakeWorkflowStore) GetCredentialByProvider(_ context.Context, userID, p
 }
 
 func (f *fakeWorkflowStore) ListCredentials(_ context.Context, userID string) ([]storage.WorkflowCredential, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var out []storage.WorkflowCredential
 	for _, c := range f.credentials {
 		if c.UserID == userID {
@@ -276,6 +335,8 @@ func (f *fakeWorkflowStore) ListCredentials(_ context.Context, userID string) ([
 }
 
 func (f *fakeWorkflowStore) UpdateCredential(_ context.Context, c storage.WorkflowCredential) (storage.WorkflowCredential, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	existing, ok := f.credentials[c.ID]
 	if !ok || existing.UserID != c.UserID {
 		return storage.WorkflowCredential{}, storage.ErrNotFound
@@ -292,6 +353,8 @@ func (f *fakeWorkflowStore) UpdateCredential(_ context.Context, c storage.Workfl
 }
 
 func (f *fakeWorkflowStore) DeleteCredential(_ context.Context, id, userID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	c, ok := f.credentials[id]
 	if !ok || c.UserID != userID {
 		return storage.ErrNotFound
@@ -548,4 +611,63 @@ func newWorkflowServerForScheduler(wfStore *fakeWorkflowStore) *Server {
 		Workflows: wfStore,
 	})
 	return srv
+}
+
+// A client that hangs up mid-run must not leave the run `running`: the final
+// state is persisted on a context detached from the request.
+func TestWorkflowRunPersistsAfterClientDisconnect(t *testing.T) {
+	store := newFakeWorkflowStore()
+	handler, token := newWorkflowTestServer(t, store)
+	createBody, _ := json.Marshal(map[string]any{
+		"name": "Flow", "triggerType": "manual", "isActive": true,
+		"nodes": []any{map[string]any{"id": "n1", "type": "manual", "name": "Start"}},
+		"edges": []any{},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/workflows", bytes.NewReader(createBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var created workflowDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the client is already gone
+	rb, _ := json.Marshal(map[string]any{"input": map[string]any{}})
+	req = httptest.NewRequest(http.MethodPost, "/api/workflows/"+created.ID+"/run", bytes.NewReader(rb)).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.runs) != 1 {
+		t.Fatalf("runs = %d, want 1", len(store.runs))
+	}
+	for _, r := range store.runs {
+		if r.Status == "running" {
+			t.Fatalf("run left %q after client disconnect", r.Status)
+		}
+	}
+}
+
+func TestSweepStaleWorkflowRuns(t *testing.T) {
+	store := newFakeWorkflowStore()
+	old, _ := store.CreateRun(context.Background(), storage.WorkflowRun{UserID: "u", WorkflowID: "w", Status: "running"})
+	fresh, _ := store.CreateRun(context.Background(), storage.WorkflowRun{UserID: "u", WorkflowID: "w", Status: "running"})
+	store.mu.Lock()
+	o := store.runs[old.ID]
+	o.CreatedAt = time.Now().Add(-2 * time.Hour)
+	store.runs[old.ID] = o
+	store.mu.Unlock()
+
+	s := newWorkflowServerForScheduler(store)
+	s.sweepStaleWorkflowRuns(context.Background())
+
+	if got, _ := store.GetRun(context.Background(), old.ID, "u"); got.Status != "failed" || got.Error == nil {
+		t.Fatalf("stale run = %+v", got)
+	}
+	if got, _ := store.GetRun(context.Background(), fresh.ID, "u"); got.Status != "running" {
+		t.Fatalf("fresh run was swept: %+v", got)
+	}
 }

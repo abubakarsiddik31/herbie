@@ -152,7 +152,7 @@ func (r *BotRuns) ClaimNext(ctx context.Context) (*BotRun, error) {
 		}
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE bot_runs SET status='running', started_at=now() WHERE id=$1`, run.ID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE bot_runs SET status='running', started_at=now() WHERE id=$1 AND status='queued'`, run.ID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -171,14 +171,16 @@ func (r *BotRuns) CountQueued(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// SetWaitingApproval parks a run whose tool call is awaiting user approval.
+// SetWaitingApproval parks a live run whose tool call is awaiting user
+// approval. Guarded: a run that was cancelled or settled meanwhile is left
+// alone and ErrConflict returned.
 func (r *BotRuns) SetWaitingApproval(ctx context.Context, id string) error {
-	tag, err := r.pool.Exec(ctx, `UPDATE bot_runs SET status='waiting_approval' WHERE id=$1`, id)
+	tag, err := r.pool.Exec(ctx, `UPDATE bot_runs SET status='waiting_approval' WHERE id=$1 AND status IN ('running','waiting_approval')`, id)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return r.missOrConflict(ctx, id)
 	}
 	return nil
 }
@@ -192,12 +194,28 @@ func (r *BotRuns) SetFinished(ctx context.Context, id, status string, inputToken
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE bot_runs SET status=$2, error=$3, input_tokens=input_tokens+$4, output_tokens=output_tokens+$5,
 			requests=requests+$6, cost_micro_usd=cost_micro_usd+$7, finished_at=now(), retry_at=NULL
-		WHERE id=$1`, id, status, runErr, inputTokens, outputTokens, requests, costMicroUsd)
+		WHERE id=$1 AND status IN ('queued','running','waiting_approval')`, id, status, runErr, inputTokens, outputTokens, requests, costMicroUsd)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return r.missOrConflict(ctx, id)
+	}
+	return nil
+}
+
+// CancelQueued settles a run cancelled only while it is still queued, so a
+// concurrent claim wins cleanly: ErrConflict means a worker owns the row now
+// (or it already finished) and the caller must cancel through the runner.
+func (r *BotRuns) CancelQueued(ctx context.Context, id, runErr string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE bot_runs SET status='cancelled', error=$2, finished_at=now(), retry_at=NULL
+		WHERE id=$1 AND status='queued'`, id, runErr)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return r.missOrConflict(ctx, id)
 	}
 	return nil
 }
@@ -210,12 +228,12 @@ func (r *BotRuns) SetRetry(ctx context.Context, id string, attempt int, notBefor
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE bot_runs SET status='queued', attempt=$2, retry_at=$3, error=$4, started_at=NULL,
 			input_tokens=input_tokens+$5, output_tokens=output_tokens+$6, requests=requests+$7, cost_micro_usd=cost_micro_usd+$8
-		WHERE id=$1`, id, attempt, notBefore, runErr, inputTokens, outputTokens, requests, costMicroUsd)
+		WHERE id=$1 AND status IN ('running','waiting_approval')`, id, attempt, notBefore, runErr, inputTokens, outputTokens, requests, costMicroUsd)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return r.missOrConflict(ctx, id)
 	}
 	return nil
 }
@@ -258,4 +276,18 @@ func (r *BotRuns) HasActiveForConversation(ctx context.Context, userID, conversa
 			WHERE user_id=$1 AND conversation_id=$2 AND status IN ('queued','running','waiting_approval'))`,
 		userID, conversationID).Scan(&active)
 	return active, err
+}
+
+// missOrConflict classifies a guarded update that touched no row: the run
+// does not exist (ErrNotFound) or is in a state the transition forbids
+// (ErrConflict).
+func (r *BotRuns) missOrConflict(ctx context.Context, id string) error {
+	var exists bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bot_runs WHERE id=$1)`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return ErrConflict
 }

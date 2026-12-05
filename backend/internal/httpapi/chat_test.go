@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,9 +89,19 @@ func postMessage(t *testing.T, h http.Handler, token, convID, content string) *h
 }
 
 type fakeConvos struct {
+	mu        sync.Mutex
 	convs     map[string]storage.Conversation
 	msgs      *fakeMsgs
 	summaries map[string]storage.ConversationSummary
+}
+
+// get is a locked read of one conversation for tests that poll while
+// background goroutines (autotitle) write.
+func (f *fakeConvos) get(id string) (storage.Conversation, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.convs[id]
+	return c, ok
 }
 
 func newFakeConvos(msgs *fakeMsgs) *fakeConvos {
@@ -102,6 +113,8 @@ func newFakeConvos(msgs *fakeMsgs) *fakeConvos {
 var _ ConvoStore = (*fakeConvos)(nil)
 
 func (f *fakeConvos) Create(_ context.Context, userID, title string, patch storage.ConversationPatch) (storage.Conversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	titleSource := "heuristic"
 	if patch.TitleSource != nil && *patch.TitleSource != "" {
 		titleSource = *patch.TitleSource
@@ -133,6 +146,8 @@ func (f *fakeConvos) Create(_ context.Context, userID, title string, patch stora
 }
 
 func (f *fakeConvos) List(_ context.Context, userID, q string, pinned, archived bool) ([]storage.Conversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var out []storage.Conversation
 	for _, c := range f.convs {
 		if c.UserID != userID {
@@ -159,6 +174,8 @@ func (f *fakeConvos) List(_ context.Context, userID, q string, pinned, archived 
 }
 
 func (f *fakeConvos) ListByProject(_ context.Context, projectID, userID string) ([]storage.Conversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var out []storage.Conversation
 	for _, c := range f.convs {
 		if c.UserID == userID && c.ArchivedAt == nil && c.ProjectID != nil && *c.ProjectID == projectID {
@@ -171,6 +188,8 @@ func (f *fakeConvos) ListByProject(_ context.Context, projectID, userID string) 
 // ListByBot mirrors the bot-scoped listing; latest = highest c-N id, which
 // tracks the fake's creation order.
 func (f *fakeConvos) ListByBot(_ context.Context, botID, userID string) ([]storage.Conversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var out []storage.Conversation
 	for _, c := range f.convs {
 		if c.UserID == userID && c.ArchivedAt == nil && c.BotID != nil && *c.BotID == botID {
@@ -181,6 +200,8 @@ func (f *fakeConvos) ListByBot(_ context.Context, botID, userID string) ([]stora
 }
 
 func (f *fakeConvos) LatestForBot(_ context.Context, botID, userID string) (storage.Conversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var best storage.Conversation
 	found := false
 	for _, c := range f.convs {
@@ -198,6 +219,8 @@ func (f *fakeConvos) LatestForBot(_ context.Context, botID, userID string) (stor
 }
 
 func (f *fakeConvos) LatestIDsByUser(_ context.Context, userID string) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	out := map[string]string{}
 	for _, c := range f.convs {
 		if c.UserID != userID || c.BotID == nil {
@@ -216,6 +239,8 @@ func (f *fakeConvos) mustCreate(userID, title string) storage.Conversation {
 }
 
 func (f *fakeConvos) Summary(_ context.Context, id, userID string) (storage.ConversationSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ConversationSummary{}, storage.ErrNotFound
@@ -224,6 +249,8 @@ func (f *fakeConvos) Summary(_ context.Context, id, userID string) (storage.Conv
 }
 
 func (f *fakeConvos) SetSummary(_ context.Context, id, userID, text string, throughID *string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ErrNotFound
@@ -241,6 +268,8 @@ func (f *fakeConvos) ClearSummary(ctx context.Context, id, userID string) error 
 }
 
 func (f *fakeConvos) SetSettings(_ context.Context, id, userID string, patch storage.ConversationPatch) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ErrNotFound
@@ -265,6 +294,8 @@ func (f *fakeConvos) SetSettings(_ context.Context, id, userID string, patch sto
 }
 
 func (f *fakeConvos) Delete(_ context.Context, id, userID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ErrNotFound
@@ -274,6 +305,8 @@ func (f *fakeConvos) Delete(_ context.Context, id, userID string) error {
 }
 
 func (f *fakeConvos) ByID(_ context.Context, id, userID string) (storage.Conversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.Conversation{}, storage.ErrNotFound
@@ -282,6 +315,8 @@ func (f *fakeConvos) ByID(_ context.Context, id, userID string) (storage.Convers
 }
 
 func (f *fakeConvos) SetHeuristicTitle(_ context.Context, id, userID, title string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ErrNotFound
@@ -296,6 +331,8 @@ func (f *fakeConvos) SetHeuristicTitle(_ context.Context, id, userID, title stri
 }
 
 func (f *fakeConvos) SetAutoTitle(_ context.Context, id, userID, title string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ErrNotFound
@@ -310,6 +347,8 @@ func (f *fakeConvos) SetAutoTitle(_ context.Context, id, userID, title string) e
 }
 
 func (f *fakeConvos) RenameTitle(_ context.Context, id, userID, title string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ErrNotFound
@@ -321,6 +360,8 @@ func (f *fakeConvos) RenameTitle(_ context.Context, id, userID, title string) er
 }
 
 func (f *fakeConvos) SetPinned(_ context.Context, id, userID string, pinned bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ErrNotFound
@@ -336,6 +377,8 @@ func (f *fakeConvos) SetPinned(_ context.Context, id, userID string, pinned bool
 }
 
 func (f *fakeConvos) SetArchived(_ context.Context, id, userID string, archived bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ErrNotFound
@@ -351,6 +394,8 @@ func (f *fakeConvos) SetArchived(_ context.Context, id, userID string, archived 
 }
 
 func (f *fakeConvos) SetActiveLeaf(_ context.Context, id, userID, leafID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	conv, ok := f.convs[id]
 	if !ok || conv.UserID != userID {
 		return storage.ErrNotFound
@@ -368,6 +413,8 @@ func (f *fakeConvos) SetActiveLeaf(_ context.Context, id, userID, leafID string)
 func (f *fakeConvos) Touch(context.Context, string) error { return nil }
 
 func (f *fakeConvos) CountMessages(_ context.Context, id, userID string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return len(f.msgs.forConv(id, userID)), nil
 }
 
@@ -382,6 +429,13 @@ func newFakeMsgs() *fakeMsgs { return &fakeMsgs{} }
 func (f *fakeMsgs) Add(_ context.Context, msg storage.Message) (string, error) {
 	if f.nextID == 0 {
 		f.nextID = len(f.rows)
+	}
+	if msg.ClientMessageID != "" {
+		for _, m := range f.rows {
+			if m.ConversationID == msg.ConversationID && m.ClientMessageID == msg.ClientMessageID {
+				return "", storage.ErrDuplicate
+			}
+		}
 	}
 	f.nextID++
 	if msg.ID == "" {

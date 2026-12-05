@@ -70,6 +70,18 @@ func TestBotRunsLifecycle(t *testing.T) {
 		t.Fatalf("finish missing: want ErrNotFound, got %v", err)
 	}
 
+	// Transitions are guarded: a terminal run is never overwritten, and a
+	// queued-only cancel loses to a claim.
+	if err := store.SetFinished(ctx, first.ID, "failed", 0, 0, 0, 0, "late"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("finish already-finished: want ErrConflict, got %v", err)
+	}
+	if err := store.CancelQueued(ctx, first.ID, "x"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("cancel-queued on finished: want ErrConflict, got %v", err)
+	}
+	if got, _ := store.Get(ctx, user.ID, first.ID); got.Status != "succeeded" {
+		t.Fatalf("terminal status overwritten: %q", got.Status)
+	}
+
 	// RecoverRunning flips running→queued and clears started_at.
 	second, err := store.Create(ctx, BotRun{BotID: bot.ID, ConversationID: conv.ID, UserID: user.ID, Task: "routine sweep", TriggerSource: "routine"})
 	if err != nil {
@@ -180,6 +192,16 @@ func TestBotRunsActiveAndLatest(t *testing.T) {
 	second, err := store.Create(ctx, BotRun{BotID: bot.ID, ConversationID: convA.ID, UserID: user.ID})
 	if err != nil {
 		t.Fatalf("create second: %v", err)
+	}
+	// Drain anything other tests left queued so the claim below is ours.
+	for {
+		c, err := store.ClaimNext(ctx)
+		if err != nil || c == nil {
+			t.Fatalf("claim second: %v %+v", err, c)
+		}
+		if c.ID == second.ID {
+			break
+		}
 	}
 	if err := store.SetWaitingApproval(ctx, second.ID); err != nil {
 		t.Fatalf("waiting approval: %v", err)

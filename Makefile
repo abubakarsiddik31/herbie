@@ -1,4 +1,4 @@
-.PHONY: up down backend frontend check fe-check
+.PHONY: up down backend frontend check race fe-check
 
 up:
 	docker compose -f deploy/docker-compose.yml up -d
@@ -10,5 +10,7 @@ frontend:
 	cd frontend && npm run dev
 check:
 	cd backend && go fmt ./... && go build ./... && go vet ./... && go test ./...
+race:
+	cd backend && go test -race ./internal/httpapi ./internal/workflow ./internal/chat ./internal/ingest ./internal/storage
 fe-check:
 	cd frontend && npm run check

@@ -269,26 +269,42 @@ func (s *Server) handleCancelBotRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not load run")
 		return
 	}
-	switch run.Status {
-	case "queued":
+	status := run.Status
+	if status == "queued" {
 		// Cancel-while-queued shortcut: no worker owns the row, so the
-		// handler settles it directly instead of racing a claim.
-		if err := s.deps.BotRuns.SetFinished(r.Context(), id, "cancelled", 0, 0, 0, 0, botRunErrCancel); err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "not_found", "run not found")
+		// handler settles it directly — but only while it is STILL queued.
+		// A claim that wins the race yields ErrConflict and the cancel falls
+		// through to the live path below.
+		err := s.deps.BotRuns.CancelQueued(r.Context(), id, botRunErrCancel)
+		switch {
+		case err == nil:
+			run, err = s.deps.BotRuns.Get(r.Context(), userID, id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "could not load run")
 				return
 			}
+			writeJSON(w, http.StatusOK, map[string]any{"run": toBotRunDTO(run)})
+			return
+		case errors.Is(err, storage.ErrConflict):
+			run, err = s.deps.BotRuns.Get(r.Context(), userID, id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "could not load run")
+				return
+			}
+			status = run.Status
+		case errors.Is(err, storage.ErrNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "run not found")
+			return
+		default:
 			writeError(w, http.StatusInternalServerError, "internal", "could not cancel run")
 			return
 		}
-		run, err = s.deps.BotRuns.Get(r.Context(), userID, id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "could not load run")
-			return
-		}
-	case "running", botRunStatusWait:
+	}
+	switch status {
+	case "queued", "running", botRunStatusWait:
 		// The worker goroutine settles the row (partial evidence included);
-		// the response carries the pre-cancel snapshot.
+		// a cancel that arrives before the run registers is remembered by
+		// the runner. The response carries the pre-cancel snapshot.
 		s.CancelBotRun(id)
 	default:
 		writeError(w, http.StatusConflict, "already_finished", "run already finished")

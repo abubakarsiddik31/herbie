@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -153,4 +154,36 @@ func (s *Images) ObjectKeys(ctx context.Context, userID, conversationID, project
 		keys = append(keys, k)
 	}
 	return keys, rows.Err()
+}
+
+// ExistingIDs returns which of the given image ids have a gallery row; the
+// orphan sweeper uses it to find stored image objects with no row.
+func (s *Images) ExistingIDs(ctx context.Context, ids []string) (map[string]struct{}, error) {
+	valid := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, err := uuid.Parse(id); err == nil {
+			valid = append(valid, id)
+		}
+	}
+	out := make(map[string]struct{}, len(valid))
+	for start := 0; start < len(valid); start += 1000 {
+		end := min(start+1000, len(valid))
+		rows, err := s.pool.Query(ctx, `SELECT id::text FROM generated_images WHERE id = ANY($1::uuid[])`, valid[start:end])
+		if err != nil {
+			return nil, fmt.Errorf("existing image ids: %w", err)
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("existing image ids: %w", err)
+			}
+			out[id] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("existing image ids: %w", err)
+		}
+		rows.Close()
+	}
+	return out, nil
 }

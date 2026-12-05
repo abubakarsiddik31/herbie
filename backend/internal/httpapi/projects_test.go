@@ -296,3 +296,71 @@ func TestListProjectFilesEmptyProjectDoesNotFallBack(t *testing.T) {
 		t.Fatalf("empty project must not fall back to global files: %+v", got)
 	}
 }
+
+func newProjectPurgeServer(t *testing.T, docs *fakeDocs, fv *fakeVectors, fo *fakeObjects, pr *fakeProjects) *Server {
+	t.Helper()
+	return &Server{deps: ServerDeps{
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		RAG: &fakeRag{}, Docs: docs, Vectors: fv, Objects: fo, Projects: pr,
+	}}
+}
+
+// Deleting a project purges its documents AND its conversations'
+// attachments (rows the SQL cascade removes), after the project row is gone.
+func TestDeleteProjectPurgesAttachmentsAndDocuments(t *testing.T) {
+	pr := newFakeProjects()
+	p, _ := pr.Create(context.Background(), storage.Project{UserID: "u-1", Name: "P"})
+	conv, other := "c-1", "c-other"
+	docs := &fakeDocs{
+		convProject: map[string]string{conv: p.ID, other: "different-project"},
+		rows: []storage.Document{
+			{ID: "att", UserID: "u-1", ConversationID: &conv, ObjectKey: "u-1/conversations/c-1/att/a.txt"},
+			{ID: "pdoc", UserID: "u-1", ProjectID: &p.ID, ObjectKey: "u-1/projects/" + p.ID + "/pdoc/b.txt"},
+			{ID: "keep", UserID: "u-1", ConversationID: &other, ObjectKey: "u-1/conversations/c-other/keep/c.txt"},
+		},
+	}
+	fv, fo := &fakeVectors{}, &fakeObjects{}
+	srv := newProjectPurgeServer(t, docs, fv, fo, pr)
+
+	w := httptest.NewRecorder()
+	r := authedJSONReq(http.MethodDelete, "/api/projects/"+p.ID, nil, "u-1")
+	r.SetPathValue("id", p.ID)
+	srv.handleDeleteProject(w, r)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d", w.Code)
+	}
+	gotVec := map[string]bool{}
+	for _, id := range fv.deleted {
+		gotVec[id] = true
+	}
+	if !gotVec["att"] || !gotVec["pdoc"] || gotVec["keep"] {
+		t.Fatalf("vectors purged: %v", fv.deleted)
+	}
+	gotObj := map[string]bool{}
+	for _, k := range fo.deleted {
+		gotObj[k] = true
+	}
+	if !gotObj["u-1/conversations/c-1/att/a.txt"] || !gotObj["u-1/projects/"+p.ID+"/pdoc/b.txt"] || gotObj["u-1/conversations/c-other/keep/c.txt"] {
+		t.Fatalf("objects purged: %v", fo.deleted)
+	}
+}
+
+// A project delete that fails must not purge anything: the project keeps
+// documents whose data is still intact.
+func TestDeleteProjectFailureDoesNotPurge(t *testing.T) {
+	pr := newFakeProjects() // project never created: Delete returns ErrNotFound
+	proj := "ghost"
+	docs := &fakeDocs{rows: []storage.Document{{ID: "pdoc", UserID: "u-1", ProjectID: &proj, ObjectKey: "u-1/projects/ghost/pdoc/b.txt"}}}
+	fv, fo := &fakeVectors{}, &fakeObjects{}
+	srv := newProjectPurgeServer(t, docs, fv, fo, pr)
+	w := httptest.NewRecorder()
+	r := authedJSONReq(http.MethodDelete, "/api/projects/ghost", nil, "u-1")
+	r.SetPathValue("id", "ghost")
+	srv.handleDeleteProject(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if len(fv.deleted) != 0 || len(fo.deleted) != 0 {
+		t.Fatalf("purged despite failed delete: %v %v", fv.deleted, fo.deleted)
+	}
+}

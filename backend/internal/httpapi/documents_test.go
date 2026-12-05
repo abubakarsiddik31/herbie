@@ -23,11 +23,12 @@ import (
 // --- fakes ---
 
 type fakeDocs struct {
-	rows    []storage.Document
-	seq     int
-	status  []string
-	deleted []string
-	quota   storage.DocQuota // ignored: the handler's configured quota is passed in
+	rows        []storage.Document
+	seq         int
+	status      []string
+	deleted     []string
+	convProject map[string]string // conversation id -> project id (test seam)
+	quota       storage.DocQuota  // ignored: the handler's configured quota is passed in
 }
 
 func (f *fakeDocs) CreateChecked(ctx context.Context, d storage.Document, q storage.DocQuota) (storage.Document, error) {
@@ -77,6 +78,15 @@ func (f *fakeDocs) ReadyIDsByConversation(_ context.Context, convID, userID stri
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeDocs) ReleaseHold(_ context.Context, id string) error {
+	for i := range f.rows {
+		if f.rows[i].ID == id && f.rows[i].Status == storage.DocPending {
+			f.rows[i].NextAttemptAt = time.Now()
+		}
+	}
+	return nil
 }
 
 func (f *fakeDocs) Retry(_ context.Context, id, userID string) (storage.Document, error) {
@@ -142,6 +152,18 @@ func (f *fakeDocs) ListByProject(_ context.Context, projectID, userID string) ([
 	var out []storage.Document
 	for _, d := range f.rows {
 		if d.UserID == userID && d.ProjectID != nil && *d.ProjectID == projectID {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// ListConversationAttachmentsByProject mirrors the join through
+// conversations via the convProject test map.
+func (f *fakeDocs) ListConversationAttachmentsByProject(_ context.Context, projectID, userID string) ([]storage.Document, error) {
+	var out []storage.Document
+	for _, d := range f.rows {
+		if d.UserID == userID && d.ConversationID != nil && f.convProject[*d.ConversationID] == projectID {
 			out = append(out, d)
 		}
 	}
@@ -216,6 +238,7 @@ func (f *fakeVectors) ExpandRange(_ context.Context, _, _ string, _, _ int) ([]r
 type fakeObjects struct {
 	deleted []string
 	stored  map[string][]byte
+	onPut   func(key string) // test hook: runs mid-Put, before the bytes land
 }
 
 type nopReadSeekCloser struct {
@@ -225,6 +248,9 @@ type nopReadSeekCloser struct {
 func (nopReadSeekCloser) Close() error { return nil }
 
 func (f *fakeObjects) Put(_ context.Context, key, _ string, r io.Reader, _ int64) error {
+	if f.onPut != nil {
+		f.onPut(key)
+	}
 	if f.stored == nil {
 		f.stored = make(map[string][]byte)
 	}
@@ -343,6 +369,27 @@ func TestUploadDocumentQueuesPending(t *testing.T) {
 	}
 	if string(fo.stored[key]) != "hello\n\nworld" {
 		t.Fatalf("original not stored: %q", fo.stored[key])
+	}
+}
+
+// The pending row must stay unclaimable until the original is stored, and be
+// released (claimable now) right after.
+func TestUploadHoldsRowUntilOriginalStored(t *testing.T) {
+	h, token, docs, _, _, fo := newDocsServer(t, 20<<20)
+	var heldDuringPut bool
+	fo.onPut = func(string) {
+		if len(docs.rows) == 1 && docs.rows[0].NextAttemptAt.After(time.Now().Add(time.Minute)) {
+			heldDuringPut = true
+		}
+	}
+	if rec := uploadDoc(t, h, token, "notes.md", "hello"); rec.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !heldDuringPut {
+		t.Fatal("row was claimable while the original was still being stored")
+	}
+	if docs.rows[0].NextAttemptAt.After(time.Now().Add(time.Second)) {
+		t.Fatalf("row still held after the original was stored: %v", docs.rows[0].NextAttemptAt)
 	}
 }
 

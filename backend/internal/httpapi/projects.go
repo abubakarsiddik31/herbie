@@ -210,8 +210,9 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, _ := userIDFrom(r.Context())
 	id := r.PathValue("id")
-	s.purgeImageObjects(r.Context(), userID, "", id)
-	s.purgeAudioObjects(r.Context(), userID, "", id)
+	// Collect first, delete the row (cascading conversations and documents),
+	// purge after; leftovers are reclaimed by the orphan sweeper.
+	ps := s.collectPurge(r.Context(), userID, "", id)
 	err := s.deps.Projects.Delete(r.Context(), id, userID)
 	if errors.Is(err, storage.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "project not found")
@@ -221,6 +222,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not delete project")
 		return
 	}
+	s.runPurge(r.Context(), ps)
 	w.WriteHeader(http.StatusNoContent)
 }
 

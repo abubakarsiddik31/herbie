@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -433,10 +434,11 @@ func TestBotRunApprovals(t *testing.T) {
 	// NotifyBotRunResume is observable; the watcher logs "notify" into the
 	// same ordered event log the SetStatus wrapper writes to.
 	runner := &botRunner{
-		s:       srv,
-		wake:    make(chan struct{}, 1),
-		cancels: map[string]context.CancelFunc{},
-		resumes: map[string]chan struct{}{},
+		s:         srv,
+		wake:      make(chan struct{}, 1),
+		cancels:   map[string]context.CancelFunc{},
+		cancelReq: map[string]bool{},
+		resumes:   map[string]chan struct{}{},
 	}
 	srv.runner.Store(runner)
 	resume := make(chan struct{})
@@ -585,5 +587,46 @@ func TestBotRunApprovalsValidation(t *testing.T) {
 		if c.Status != "pending" {
 			t.Fatalf("rejected request flipped %q to %q", c.CallID, c.Status)
 		}
+	}
+}
+
+// A cancel that arrives after the claim but before the run registers its
+// cancel func is remembered and fires the moment the run registers.
+func TestCancelBotRunBeforeRegistration(t *testing.T) {
+	runs := newFakeBotRuns()
+	srv := newBotRunsTestServer(newFakeBots(), newFakeConvos(newFakeMsgs()), runs, &fakePending{}, nil)
+	runner := &botRunner{s: srv, cancels: map[string]context.CancelFunc{}, cancelReq: map[string]bool{}, resumes: map[string]chan struct{}{}}
+	srv.runner.Store(runner)
+
+	srv.CancelBotRun("run-x") // nothing registered yet
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runner.setCancel("run-x", cancel)
+	select {
+	case <-ctx.Done():
+	default:
+		t.Fatal("late registration did not honour the earlier cancel")
+	}
+	// A cancel for another run id leaves new registrations alone.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	runner.setCancel("run-y", cancel2)
+	if ctx2.Err() != nil {
+		t.Fatal("unrelated run was cancelled")
+	}
+}
+
+// SetFinished must not resurrect or overwrite a cancelled run.
+func TestBotRunFinishDoesNotOverwriteCancel(t *testing.T) {
+	runs := newFakeBotRuns()
+	run, _ := runs.Create(context.Background(), storage.BotRun{BotID: "b", ConversationID: "c", UserID: "u-1", Task: "t"})
+	if err := runs.CancelQueued(context.Background(), run.ID, "cancelled before start"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.SetFinished(context.Background(), run.ID, "succeeded", 0, 0, 0, 0, ""); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("want ErrConflict, got %v", err)
+	}
+	if got, _ := runs.Get(context.Background(), "u-1", run.ID); got.Status != "cancelled" {
+		t.Fatalf("status = %q", got.Status)
 	}
 }

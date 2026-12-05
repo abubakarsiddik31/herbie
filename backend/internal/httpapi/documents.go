@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -25,6 +26,7 @@ import (
 // satisfies it.
 type DocStore interface {
 	CreateChecked(ctx context.Context, d storage.Document, q storage.DocQuota) (storage.Document, error)
+	ReleaseHold(ctx context.Context, id string) error
 	Retry(ctx context.Context, id, userID string) (storage.Document, error)
 	ListLibrary(ctx context.Context, userID string) ([]storage.Document, error)
 	ReadyIDsLibrary(ctx context.Context, userID string) ([]string, error)
@@ -33,6 +35,7 @@ type DocStore interface {
 	ListByProject(ctx context.Context, projectID, userID string) ([]storage.Document, error)
 	ReadyIDsByProject(ctx context.Context, projectID, userID string) ([]string, error)
 	ListByConversation(ctx context.Context, conversationID, userID string) ([]storage.Document, error)
+	ListConversationAttachmentsByProject(ctx context.Context, projectID, userID string) ([]storage.Document, error)
 	ReadyIDsByConversation(ctx context.Context, conversationID, userID string) ([]string, error)
 	Delete(ctx context.Context, id, userID string) error
 }
@@ -174,6 +177,10 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 	}, content)
 }
 
+// uploadHoldGrace bounds how long a fresh upload's row stays unclaimable
+// while its original is being stored.
+const uploadHoldGrace = 10 * time.Minute
+
 // errStoreOriginal marks a failure to put the original into the object store.
 var errStoreOriginal = errors.New("store original")
 
@@ -188,6 +195,10 @@ func (s *Server) storeDocument(ctx context.Context, doc storage.Document, conten
 	doc.ContentHash = hex.EncodeToString(sum[:])
 	doc.SizeBytes = int64(len(content))
 	doc.Status = storage.DocPending
+	// The row is inserted held back from the ingest worker and released only
+	// once the original is stored, so a worker poll landing mid-Put can't
+	// claim it and fail the document permanently as "original missing".
+	doc.NextAttemptAt = time.Now().Add(uploadHoldGrace)
 	rc := s.deps.Cfg.RAG
 	created, err := s.deps.Docs.CreateChecked(ctx, doc, storage.DocQuota{
 		MaxCount: rc.MaxDocsPerUser, MaxBytes: rc.MaxDocBytesPerUser,
@@ -196,15 +207,19 @@ func (s *Server) storeDocument(ctx context.Context, doc storage.Document, conten
 	if err != nil {
 		return storage.Document{}, err
 	}
-	// Row first, original second: if the put fails the row is dropped so no
-	// pending document points at nothing. A crash in between leaves a row the
-	// worker fails permanently ("original is missing") and the user can delete.
+	// Row first (held), original second, release third: if the put fails the
+	// row is dropped so no pending document points at nothing. A crash in
+	// between leaves a row that becomes claimable after uploadHoldGrace and
+	// then fails ("original is missing"), which the user can delete.
 	if err := s.deps.Objects.Put(ctx, doc.ObjectKey, doc.Mime, bytes.NewReader(content), int64(len(content))); err != nil {
 		s.deps.Log.Error("store original failed", "document", doc.ID, "err", err)
 		_ = s.deps.Docs.Delete(context.WithoutCancel(ctx), doc.ID, doc.UserID)
 		return storage.Document{}, errStoreOriginal
 	}
-	if s.deps.IngestWake != nil {
+	if err := s.deps.Docs.ReleaseHold(context.WithoutCancel(ctx), doc.ID); err != nil {
+		// Not fatal: the hold lapses on its own after uploadHoldGrace.
+		s.deps.Log.Error("release document hold failed", "document", doc.ID, "err", err)
+	} else if s.deps.IngestWake != nil {
 		s.deps.IngestWake()
 	}
 	return created, nil

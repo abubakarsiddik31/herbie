@@ -34,6 +34,9 @@ type BotRunStore interface {
 	LatestPerBot(ctx context.Context, userID string) (map[string]storage.BotRun, error)
 	ClaimNext(ctx context.Context) (*storage.BotRun, error)
 	SetWaitingApproval(ctx context.Context, id string) error
+	// CancelQueued settles a still-queued run cancelled; storage.ErrConflict
+	// when a worker claimed it (or it finished) first.
+	CancelQueued(ctx context.Context, id, runErr string) error
 	SetFinished(ctx context.Context, id, status string, inputTokens, outputTokens, requests int, costMicroUsd int64, runErr string) error
 	// SetRetry requeues a failed attempt behind a backoff, accumulating the
 	// attempt's usage; SpendSince is the bot's run cost since a window start.
@@ -67,6 +70,7 @@ type botRunner struct {
 	wake        chan struct{}
 	mu          sync.Mutex
 	cancels     map[string]context.CancelFunc
+	cancelReq   map[string]bool // cancels requested before the run registered
 	resumes     map[string]chan struct{}
 }
 
@@ -88,6 +92,7 @@ func (s *Server) StartBotRunner(parent context.Context) {
 		poll:        s.deps.Cfg.BotRunnerPollInterval,
 		wake:        make(chan struct{}, 1),
 		cancels:     map[string]context.CancelFunc{},
+		cancelReq:   map[string]bool{},
 		resumes:     map[string]chan struct{}{},
 	}
 	if r.concurrency <= 0 {
@@ -132,6 +137,10 @@ func (s *Server) CancelBotRun(runID string) {
 	c, ok := r.cancels[runID]
 	if ok {
 		delete(r.cancels, runID)
+	} else {
+		// Not registered yet (the run is still in its setup steps): remember
+		// the request so setCancel cancels the moment it registers.
+		r.cancelReq[runID] = true
 	}
 	r.mu.Unlock()
 	if ok {
@@ -160,13 +169,21 @@ func (s *Server) NotifyBotRunResume(runID string) {
 
 func (r *botRunner) setCancel(runID string, cancel context.CancelFunc) {
 	r.mu.Lock()
-	r.cancels[runID] = cancel
+	pending := r.cancelReq[runID]
+	delete(r.cancelReq, runID)
+	if !pending {
+		r.cancels[runID] = cancel
+	}
 	r.mu.Unlock()
+	if pending {
+		cancel()
+	}
 }
 
 func (r *botRunner) clearCancel(runID string) {
 	r.mu.Lock()
 	delete(r.cancels, runID)
+	delete(r.cancelReq, runID)
 	r.mu.Unlock()
 }
 
@@ -290,6 +307,9 @@ func (r *botRunner) flushActivity(runID string, sink *runSink) {
 	_ = r.s.deps.BotRuns.UpdateActivity(ctx, runID, raw)
 }
 
+// botRunPromptClientID is the idempotency key of a run's task row.
+func botRunPromptClientID(runID string) string { return "run:" + runID }
+
 // execute runs one claimed bot run to a terminal status. The goroutine
 // holds a queue slot for its whole life, parks included, and holds the
 // conversation's in-process run slot across every pause cycle — a parked run
@@ -316,6 +336,13 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 		return
 	}
 	defer release()
+
+	// Register the cancel func before any slow setup step so a user cancel
+	// can never fall into the gap between claim and registration.
+	runCtx, cancelRun := context.WithCancel(parent)
+	r.setCancel(run.ID, cancelRun)
+	defer r.clearCancel(run.ID)
+	defer cancelRun()
 
 	// Fresh start: a queued run always begins from persisted history, so
 	// still-pending approval rows (left by this run's parked ancestor
@@ -363,30 +390,58 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 
 	// The task is the turn's user row, appended to the active leaf; history
 	// is the path that led there — exactly the send path's split.
-	rows, err := s.deps.Msgs.ForConversation(parent, run.ConversationID, run.UserID)
-	if err != nil {
-		fail("could not load history: " + err.Error())
+	// One prompt row per run: the row carries client_message_id "run:<id>",
+	// so a retry or crash-recovery attempt reuses it instead of appending
+	// the task again. A reused prompt's history is the path to its PARENT,
+	// leaving any partial rows from a failed attempt on an abandoned branch.
+	clientID := botRunPromptClientID(run.ID)
+	var promptID string
+	var path, rows []storage.Message
+	if prior, perr := s.deps.Msgs.ByClientMessageID(parent, run.ConversationID, run.UserID, clientID); perr == nil {
+		promptID = prior.ID
+		path, err = s.pathToLeaf(parent, run.ConversationID, run.UserID, prior.ParentID)
+		if err != nil {
+			fail("could not load history: " + err.Error())
+			return
+		}
+	} else if !errors.Is(perr, storage.ErrNotFound) {
+		fail("could not load history: " + perr.Error())
 		return
-	}
-	leaf, err := s.resolveActiveLeaf(parent, conv, rows)
-	if err != nil {
-		fail("could not load history: " + err.Error())
-		return
-	}
-	path, err := s.pathToLeaf(parent, run.ConversationID, run.UserID, leaf)
-	if err != nil {
-		fail("could not load history: " + err.Error())
-		return
-	}
-	promptID, err := s.deps.Msgs.Add(parent, storage.Message{
-		ConversationID: run.ConversationID, UserID: run.UserID,
-		ParentID: leaf,
-		Role:     string(model.RoleUser), Content: run.Task,
-		Data: mustJSON(model.Message{Role: model.RoleUser, Content: run.Task}),
-	})
-	if err != nil {
-		fail("could not persist task: " + err.Error())
-		return
+	} else {
+		rows, err = s.deps.Msgs.ForConversation(parent, run.ConversationID, run.UserID)
+		if err != nil {
+			fail("could not load history: " + err.Error())
+			return
+		}
+		leaf, err := s.resolveActiveLeaf(parent, conv, rows)
+		if err != nil {
+			fail("could not load history: " + err.Error())
+			return
+		}
+		path, err = s.pathToLeaf(parent, run.ConversationID, run.UserID, leaf)
+		if err != nil {
+			fail("could not load history: " + err.Error())
+			return
+		}
+		promptID, err = s.deps.Msgs.Add(parent, storage.Message{
+			ConversationID: run.ConversationID, UserID: run.UserID,
+			ParentID: leaf, ClientMessageID: clientID,
+			Role: string(model.RoleUser), Content: run.Task,
+			Data: mustJSON(model.Message{Role: model.RoleUser, Content: run.Task}),
+		})
+		if errors.Is(err, storage.ErrDuplicate) {
+			// Lost a race with a concurrent attempt: adopt its row.
+			prior, gerr := s.deps.Msgs.ByClientMessageID(parent, run.ConversationID, run.UserID, clientID)
+			if gerr != nil {
+				fail("could not persist task: " + gerr.Error())
+				return
+			}
+			promptID, err = prior.ID, nil
+		}
+		if err != nil {
+			fail("could not persist task: " + err.Error())
+			return
+		}
 	}
 	if err := s.deps.Convos.SetActiveLeaf(parent, run.ConversationID, run.UserID, promptID); err != nil {
 		s.deps.Log.Error("bot run set active leaf", "err", err, "run_id", run.ID)
@@ -398,11 +453,6 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 	deps := s.buildDeps(run.UserID, run.ConversationID, projectScope(conv), &sources, &sourcesMu, bot)
 
 	sink := &runSink{}
-	runCtx, cancelRun := context.WithCancel(parent)
-	r.setCancel(run.ID, cancelRun)
-	defer r.clearCancel(run.ID)
-	defer cancelRun()
-
 	// Live activity flusher alongside the run; stopped at exit, with a
 	// final flush deferred after every settle path below.
 	flushStop := make(chan struct{})
@@ -651,6 +701,10 @@ func (r *botRunner) execute(parent context.Context, run *storage.BotRun) {
 // Cancellations are the user's own doing and never notify.
 func (r *botRunner) finish(ctx context.Context, run *storage.BotRun, status string, inTok, outTok, reqs int, costMicros int64, runErr string) {
 	if err := r.s.deps.BotRuns.SetFinished(ctx, run.ID, status, inTok, outTok, reqs, costMicros, runErr); err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			// Already settled elsewhere (e.g. a user cancel): never overwrite.
+			return
+		}
 		r.s.deps.Log.Error("finish bot run", "err", err, "run_id", run.ID)
 		return
 	}
