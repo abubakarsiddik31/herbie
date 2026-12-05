@@ -198,8 +198,12 @@ type Server struct {
 	runs sync.Map // conversation ID -> struct{}
 	// authLimiter throttles unauthenticated credential endpoints (per
 	// process; nil in unit servers that build Server directly).
-	authLimiter    *ratelimit.Limiter
-	trustedProxies []netip.Prefix
+	authLimiter *ratelimit.Limiter
+	// webhookLimiter throttles the public routine-webhook endpoint: one
+	// bucket per client IP and one per verified routine token.
+	webhookIPLimiter    *ratelimit.Limiter
+	webhookTokenLimiter *ratelimit.Limiter
+	trustedProxies      []netip.Prefix
 	// bud holds the in-process budget reservations and suspension cache;
 	// like runs, it assumes a single server instance.
 	bud budgetRuntime
@@ -235,6 +239,8 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 		s.deps.Usage = meteredUsage{UsageStore: deps.Usage, metrics: s.metrics}
 	}
 	s.authLimiter = ratelimit.New(deps.Cfg.AuthRateLimitMax, deps.Cfg.AuthRateLimitWindow)
+	s.webhookIPLimiter = ratelimit.New(routineWebhookIPMax, routineWebhookWindow)
+	s.webhookTokenLimiter = ratelimit.New(routineWebhookTokenMax, routineWebhookWindow)
 	for _, raw := range deps.Cfg.TrustedProxies {
 		prefix, err := netip.ParsePrefix(raw)
 		if err != nil {
@@ -269,6 +275,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.mux.HandleFunc("GET /api/webhooks/{slug}", s.handlePublicWebhook)
 	s.mux.HandleFunc("GET /api/tool-oauth/{provider}/callback", s.handleToolOAuthCallback)
 	s.mux.HandleFunc("POST /api/connectors/slack/events", s.handleSlackEvents)
+	s.mux.HandleFunc("POST /api/routine-webhooks/{token}", s.handleRoutineWebhook)
 
 	// Authenticated API: more specific patterns above win over this
 	// catch-all, so /api/auth/* stays public while the rest of /api/
@@ -422,6 +429,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("PATCH /api/bots/routines/{id}", s.handleUpdateRoutine)
 	authed.HandleFunc("DELETE /api/bots/routines/{id}", s.handleDeleteRoutine)
 	authed.HandleFunc("POST /api/bots/routines/{id}/run", s.handleRunRoutineNow)
+	authed.HandleFunc("POST /api/bots/routines/{id}/webhook/regenerate", s.handleRegenerateRoutineWebhook)
 	authed.HandleFunc("GET /api/bot-notifications", s.handleListBotNotifications)
 	authed.HandleFunc("POST /api/bot-notifications/read", s.handleReadBotNotifications)
 	authed.HandleFunc("GET /api/bots/{id}/runs", s.handleListBotRuns)

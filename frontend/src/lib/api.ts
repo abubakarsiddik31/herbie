@@ -3,6 +3,12 @@ import type { User } from "@/lib/types";
 
 const BASE = import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? "http://localhost:8080" : "");
 
+/** Absolute URL for an API path, as an external caller (e.g. a webhook sender) would use it. */
+export function apiUrl(path: string): string {
+  const base = BASE || (typeof window !== "undefined" ? window.location.origin : "");
+  return `${base}${path}`;
+}
+
 export class ApiError extends Error {
   status: number;
   code: string;

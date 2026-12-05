@@ -44,6 +44,9 @@ func (f *fakeBotRoutines) Create(_ context.Context, r storage.BotRoutine) (stora
 		r.Timezone = "UTC"
 	}
 	r.Enabled = true
+	if r.TriggerType == "" {
+		r.TriggerType = storage.TriggerCron
+	}
 	r.LastRunAt = nil
 	now := time.Now().UTC()
 	r.CreatedAt, r.UpdatedAt = now, now
@@ -56,6 +59,17 @@ func (f *fakeBotRoutines) Get(_ context.Context, userID, id string) (storage.Bot
 	defer f.mu.Unlock()
 	for _, r := range f.rows {
 		if r.ID == id && r.UserID == userID {
+			return *r, nil
+		}
+	}
+	return storage.BotRoutine{}, storage.ErrNotFound
+}
+
+func (f *fakeBotRoutines) GetByID(_ context.Context, id string) (storage.BotRoutine, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.rows {
+		if r.ID == id {
 			return *r, nil
 		}
 	}
@@ -107,6 +121,12 @@ func (f *fakeBotRoutines) Update(_ context.Context, userID, id string, p storage
 		}
 		if p.Enabled != nil {
 			r.Enabled = *p.Enabled
+		}
+		if p.TriggerType != nil {
+			r.TriggerType = *p.TriggerType
+		}
+		if p.WebhookSecret != nil {
+			r.WebhookSecret = *p.WebhookSecret
 		}
 		r.UpdatedAt = time.Now().UTC()
 		return *r, nil
