@@ -4,7 +4,14 @@ import { toast } from "sonner";
 import { parseSSE } from "@/lib/sse";
 import { budgetToastMessage } from "@/features/usage/budget";
 import { useAuth } from "@/stores/auth";
-import type { ChatMessage, PendingApproval, Source } from "@/lib/types";
+import type { AudioClip, ChatMessage, PendingApproval, Source } from "@/lib/types";
+
+/** withTranscripts mirrors how the server stores a voice message: typed text, then each transcript. */
+export function withTranscripts(text: string, audio?: AudioClip[]): string {
+  const parts = text.trim() ? [text] : [];
+  for (const c of audio ?? []) parts.push(`🎙️ ${c.transcript}`);
+  return parts.join("\n\n");
+}
 
 export type RunStatus = "idle" | "running" | "error";
 
@@ -297,6 +304,7 @@ export function useChat(onDone?: () => void) {
     images?: { mediaType: string; data: string }[];
     replyToId?: string;
     quoteText?: string;
+    audio?: AudioClip[];
     clientMessageId: string;
   } | null>(null);
 
@@ -307,18 +315,20 @@ export function useChat(onDone?: () => void) {
     replyToId?: string,
     quoteText?: string,
     clientMessageId?: string,
+    audio?: AudioClip[],
   ) => {
     const cleanContent = content.replace(/\0/g, "");
     const idempotencyKey = clientMessageId ?? crypto.randomUUID();
     setCanRetry(false);
     lastSendRef.current = {
-      content: cleanContent, conversationId, images, replyToId, quoteText,
+      content: cleanContent, conversationId, images, replyToId, quoteText, audio,
       clientMessageId: idempotencyKey,
     };
     const controller = new AbortController();
     abortRef.current = controller;
     const userMsg: ChatMessage = {
-      id: crypto.randomUUID(), role: "user", content: cleanContent, truncated: false, createdAt: new Date().toISOString(),
+      id: crypto.randomUUID(), role: "user", content: withTranscripts(cleanContent, audio), truncated: false, createdAt: new Date().toISOString(),
+      audio: audio?.length ? audio : undefined,
       images: images?.map((img) => ({ mediaType: img.mediaType, dataUrl: `data:${img.mediaType};base64,${img.data}` })),
       replyToId,
       quoteText,
@@ -334,6 +344,7 @@ export function useChat(onDone?: () => void) {
     const body: Record<string, unknown> = { content: cleanContent, clientMessageId: idempotencyKey };
     if (images?.length) body.images = images;
     if (replyToId) body.replyToId = replyToId;
+    if (audio?.length) body.audioIds = audio.map((c) => c.id);
     try {
       await start(`/api/conversations/${conversationId}/messages`, body, controller, assistantId);
     } catch (err) {
@@ -356,7 +367,7 @@ export function useChat(onDone?: () => void) {
   const retrySend = useCallback(async () => {
     const last = lastSendRef.current;
     if (!last) return;
-    await send(last.content, last.conversationId, last.images, last.replyToId, last.quoteText, last.clientMessageId);
+    await send(last.content, last.conversationId, last.images, last.replyToId, last.quoteText, last.clientMessageId, last.audio);
   }, [send]);
 
   // edit rewrites one user message and re-runs the conversation from it:

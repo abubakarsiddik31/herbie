@@ -29,11 +29,20 @@ export interface ConversationSettings {
   ragEnabled: boolean;
 }
 export interface MessageUsage { inputTokens: number; outputTokens: number; costUsd: number; model: string }
+/** A recorded voice message sent with a user message. */
+export interface AudioClip {
+  id: string;
+  mime: string;
+  durationMs: number;
+  transcript: string;
+  sizeBytes?: number;
+}
 export interface ChatMessage {
   id: string; role: "user" | "assistant"; content: string;
   truncated: boolean; createdAt: string;
   streaming?: boolean; error?: string;
   images?: { mediaType: string; dataUrl: string }[];
+  audio?: AudioClip[];
   /** Gallery images the run created before this answer. */
   generatedImages?: { id: string }[];
   usage?: MessageUsage;
@@ -139,6 +148,8 @@ export interface DocumentRec {
   createdAt: string;
   projectId?: string;
   attempts?: number;
+  /** 0-100 transcription progress while a media document is processing. */
+  progress?: number;
 }
 
 export interface UsageDocumentRow {

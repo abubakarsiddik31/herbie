@@ -14,6 +14,7 @@ import {
   useTestProviderKey,
 } from "@/features/profile/useProviderKeys";
 import { MemoriesSection } from "@/features/memories/MemoriesSection";
+import { VoiceSettingsCard } from "@/features/voice/VoiceSettingsCard";
 
 export const MAX_INSTRUCTIONS_CHARS = 4000;
 
@@ -311,6 +312,8 @@ export function PreferencesPage() {
           </CardContent>
         </Card>
       )}
+
+      <VoiceSettingsCard />
 
       {/* Cross-chat Memory Section */}
       <Card>

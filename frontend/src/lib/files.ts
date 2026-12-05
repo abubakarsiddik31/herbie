@@ -1,4 +1,5 @@
 import { apiFetch } from "./api";
+import type { DocumentRec } from "./types";
 
 export interface AttachedFile {
   id: string;
@@ -10,6 +11,8 @@ export interface AttachedFile {
   file?: File;
   /** Too large to inline: only the indexed copy (search_documents) carries it. */
   persistOnly?: boolean;
+  /** Audio or video: transcribed in the background after upload. */
+  media?: boolean;
 }
 
 export const MAX_ATTACHED_FILES = 3;
@@ -17,6 +20,19 @@ export const MAX_FILE_SIZE_BYTES = 10 << 20; // 10 MB: largest file read inline
 // Larger files are persisted and indexed instead (backend ATTACHMENT_MAX_BYTES).
 export const MAX_PERSISTED_FILE_BYTES = 50 << 20;
 export const MAX_ATTACHED_CHARS = 400_000; // ~100K tokens (4 chars per token)
+
+// Audio and video are transcribed server-side (backend TRANSCRIBE_MAX_BYTES).
+export const MAX_MEDIA_FILE_BYTES = 100 << 20;
+export const MEDIA_EXTENSIONS = new Set([
+  "mp3", "mpga", "m4a", "wav", "ogg", "oga", "opus", "flac", "aac",
+  "mp4", "m4v", "mov", "webm", "mkv", "mpeg", "avi",
+]);
+export const MEDIA_ACCEPT = Array.from(MEDIA_EXTENSIONS, (e) => `.${e}`).join(",");
+
+export function isMediaFile(file: { name: string; type?: string }): boolean {
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  return MEDIA_EXTENSIONS.has(ext);
+}
 
 export const BINARY_DOC_EXTENSIONS = new Set(["pdf", "docx", "xlsx", "pptx"]);
 
@@ -48,6 +64,12 @@ function persistOnlyFile(file: File, ext: string): AttachedFile {
 }
 
 export async function processAttachedFile(file: File): Promise<AttachedFile> {
+  if (isMediaFile(file)) {
+    if (file.size > MAX_MEDIA_FILE_BYTES) {
+      throw new Error(`${file.name} exceeds maximum size of ${MAX_MEDIA_FILE_BYTES >> 20} MB`);
+    }
+    return { ...persistOnlyFile(file, file.name.split(".").pop()?.toLowerCase() || ""), media: true };
+  }
   if (file.size > MAX_PERSISTED_FILE_BYTES) {
     throw new Error(`${file.name} exceeds maximum size of ${MAX_PERSISTED_FILE_BYTES >> 20} MB`);
   }
@@ -88,6 +110,10 @@ export function formatPromptWithFiles(prompt: string, files: AttachedFile[]): st
 
   const parts: string[] = [];
   for (const f of files) {
+    if (f.media) {
+      parts.push(`[Attached recording "${f.name}" is being transcribed in the background. Use list_documents to see whether it is ready, then search_documents and read_document to read the transcript; it is timestamped. If it is not ready yet, tell the user it is still transcribing.]`);
+      continue;
+    }
     if (f.persistOnly) {
       parts.push(`[Attached file "${f.name}" is too large to include here. It is being indexed: use list_documents, search_documents and read_document to read it.]`);
       continue;
@@ -108,8 +134,15 @@ export function formatPromptWithFiles(prompt: string, files: AttachedFile[]): st
 export interface PersistedAttachment {
   id: string;
   filename: string;
+  mime?: string;
   status: "pending" | "processing" | "ready" | "failed";
   error?: string;
+  /** 0-100 transcription progress while a media attachment is processing. */
+  progress?: number;
+}
+
+export function isMediaMime(mime?: string): boolean {
+  return !!mime && (mime.startsWith("audio/") || mime.startsWith("video/"));
 }
 
 /** Persists a file as a document scoped to the conversation and queues it for ingestion. */
@@ -172,4 +205,11 @@ export function extractFilesAndPrompt(content: string): {
     userPrompt = "";
   }
   return { filenames, files, userPrompt };
+}
+
+// statusLabel shows transcription progress for audio and video while it runs.
+export function statusLabel(d: Pick<DocumentRec, "mime" | "status" | "progress">): string {
+  const media = d.mime.startsWith("audio/") || d.mime.startsWith("video/");
+  if (media && d.status === "processing") return d.progress ? `transcribing ${d.progress}%` : "transcribing";
+  return d.status;
 }

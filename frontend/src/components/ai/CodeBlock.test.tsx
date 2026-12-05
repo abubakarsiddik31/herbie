@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReadAloud } from "@/features/voice/useReadAloud";
 import { ArtifactActionsContext } from "./artifacts";
 import { CodeBlock } from "./CodeBlock";
 
@@ -266,6 +267,35 @@ describe("CodeBlock canvas artifacts", () => {
       render(doc("python", "print(1)"));
       expect(screen.queryByRole("combobox", { name: "Export as" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("listen", () => {
+    const reader = (over: Record<string, unknown> = {}) =>
+      ({
+        supported: true,
+        playingId: null,
+        progress: null,
+        paused: false,
+        speak: vi.fn(),
+        stop: vi.fn(),
+        pause: vi.fn(),
+        resume: vi.fn(),
+        skip: vi.fn(),
+        ...over,
+      }) as unknown as ReadAloud;
+
+    it("reads a document artifact aloud", async () => {
+      const user = userEvent.setup();
+      const r = reader();
+      render(<ArtifactActionsContext.Provider value={{ reader: r }}>{doc("document", "# Plan")}</ArtifactActionsContext.Provider>);
+      await user.click(screen.getByRole("button", { name: "Listen" }));
+      expect(r.speak).toHaveBeenCalledWith(expect.stringMatching(/^artifact:/), "# Plan");
+    });
+
+    it("is not offered for other artifacts or without a reader", () => {
+      render(<ArtifactActionsContext.Provider value={{ reader: reader() }}>{doc("csv", "a,b\n1,2")}</ArtifactActionsContext.Provider>);
+      expect(screen.queryByRole("button", { name: "Listen" })).not.toBeInTheDocument();
     });
   });
 

@@ -28,6 +28,8 @@ import { Input } from "@/components/ui/input";
 import { CodeBlock } from "@/components/ai/CodeBlock";
 import { apiFetch } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { ReadAloudControls } from "@/features/voice/ReadAloudControls";
+import { useReadAloud } from "@/features/voice/useReadAloud";
 
 export interface ParsedDocumentContent {
   id: string;
@@ -51,6 +53,15 @@ export interface ParsedFileViewerDialogProps {
   status?: string;
   chunkCount?: number;
   mime?: string;
+  /** Offers a Listen button that reads the text aloud (documents, transcripts). */
+  listenable?: boolean;
+}
+
+// Listen is its own component so read-aloud (and its voice-config request) is
+// only set up for viewers that opt in.
+function Listen({ id, text }: { id: string; text: string }) {
+  const reader = useReadAloud();
+  return <ReadAloudControls reader={reader} id={id} text={text} />;
 }
 
 export function ParsedFileViewerDialog({
@@ -62,6 +73,7 @@ export function ParsedFileViewerDialog({
   sizeBytes: initialSizeBytes,
   status: initialStatus,
   chunkCount: initialChunkCount,
+  listenable,
 }: ParsedFileViewerDialogProps) {
   const [copied, setCopied] = useState(false);
   const [viewMode, setViewMode] = useState<"rendered" | "raw">("rendered");
@@ -191,6 +203,8 @@ export function ParsedFileViewerDialog({
                   <span>Raw Text</span>
                 </button>
               </div>
+
+              {listenable && open && rawText && <Listen id={`viewer:${documentId ?? title}`} text={rawText} />}
 
               <Button
                 variant="outline"

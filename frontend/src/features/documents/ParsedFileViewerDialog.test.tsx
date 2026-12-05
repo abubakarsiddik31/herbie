@@ -86,3 +86,19 @@ describe("ParsedFileViewerDialog", () => {
     });
   });
 });
+
+describe("ParsedFileViewerDialog listen", () => {
+  it("offers Listen only to viewers that opt in", async () => {
+    server.use(http.get("*/api/voice/config", () => HttpResponse.json({ tts: true, voices: ["alloy"], maxTTSChars: 4000 })));
+    const { rerender } = renderWithClient(
+      <ParsedFileViewerDialog open onOpenChange={vi.fn()} title="notes.md" content="# Notes\n\nHello there." />,
+    );
+    expect(screen.queryByRole("button", { name: "Listen" })).not.toBeInTheDocument();
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ParsedFileViewerDialog open onOpenChange={vi.fn()} title="notes.md" content="# Notes\n\nHello there." listenable />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("button", { name: "Listen" })).toBeInTheDocument();
+  });
+});
