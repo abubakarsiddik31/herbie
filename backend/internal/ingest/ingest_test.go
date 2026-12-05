@@ -184,8 +184,61 @@ func TestSweepRemovesOrphansOnly(t *testing.T) {
 	}
 }
 
+type sweepImages struct{ have map[string]struct{} }
+
+func (s sweepImages) ExistingIDs(_ context.Context, ids []string) (map[string]struct{}, error) {
+	out := map[string]struct{}{}
+	for _, id := range ids {
+		if _, ok := s.have[id]; ok {
+			out[id] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
+// Conversation attachment and generated-image objects are reclaimed once
+// their rows are gone; live ones and fresh ones stay.
+func TestSweepReclaimsConversationAndImageObjects(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	old, fresh := now.Add(-48*time.Hour), now.Add(-time.Minute)
+	os := &sweepObjects{objs: []storage.ObjectInfo{
+		{Key: "u/conversations/c1/live/a.txt", LastModified: old},
+		{Key: "u/conversations/c1/dead/a.txt", LastModified: old},
+		{Key: "u/conversations/c1/dead/parsed.md", LastModified: old},
+		{Key: "u/conversations/c1/new/a.txt", LastModified: fresh},
+		{Key: "u/images/img-live.png", LastModified: old},
+		{Key: "u/images/img-dead.png", LastModified: old},
+		{Key: "u/images/img-new.webp", LastModified: fresh},
+	}}
+	sw := &Sweeper{
+		Docs:    sweepDocs{have: map[string]struct{}{"live": {}}},
+		Images:  sweepImages{have: map[string]struct{}{"img-live": {}}},
+		Objects: os, Grace: time.Hour, Now: func() time.Time { return now },
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	res, err := sw.Sweep(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"u/conversations/c1/dead/a.txt": true, "u/conversations/c1/dead/parsed.md": true, "u/images/img-dead.png": true}
+	if res.OrphanObjects != 3 || len(os.deleted) != 3 {
+		t.Fatalf("res=%+v deleted=%v", res, os.deleted)
+	}
+	for _, k := range os.deleted {
+		if !want[k] {
+			t.Fatalf("unexpected delete %q", k)
+		}
+	}
+	// Without an image store, image objects are never touched.
+	os2 := &sweepObjects{objs: []storage.ObjectInfo{{Key: "u/images/x.png", LastModified: old}}}
+	sw2 := &Sweeper{Docs: sweepDocs{}, Objects: os2, Grace: time.Hour, Now: func() time.Time { return now }, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := sw2.Sweep(context.Background()); err != nil || len(os2.deleted) != 0 {
+		t.Fatalf("image object deleted without image store: %v %v", err, os2.deleted)
+	}
+}
+
 func TestDocIDFromKey(t *testing.T) {
-	for key, want := range map[string]string{"u/documents/d1/f.txt": "d1", "u/projects/p/d2/f.txt": "d2"} {
+	for key, want := range map[string]string{"u/documents/d1/f.txt": "d1", "u/projects/p/d2/f.txt": "d2", "u/conversations/c/d3/f.txt": "d3"} {
 		if got, ok := DocIDFromKey(key); !ok || got != want {
 			t.Fatalf("%s: %q %v", key, got, ok)
 		}

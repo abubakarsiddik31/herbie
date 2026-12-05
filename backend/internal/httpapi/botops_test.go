@@ -355,7 +355,7 @@ func TestRetriedRunAccumulatesUsage(t *testing.T) {
 func TestBotBudgetStopsRunBeforeAnyWork(t *testing.T) {
 	e := newOpsEnv(t, storage.Bot{BudgetDailyMicroUSD: 5_000}, answerStep(1, 1))
 	// A settled run earlier today already consumed the whole daily cap.
-	spent, _ := e.runs.Create(context.Background(), storage.BotRun{BotID: e.bot.ID, ConversationID: e.conv.ID, UserID: "u-1", Status: "succeeded"})
+	spent, _ := e.runs.Create(context.Background(), storage.BotRun{BotID: e.bot.ID, ConversationID: e.conv.ID, UserID: "u-1"})
 	_ = e.runs.SetFinished(context.Background(), spent.ID, "succeeded", 0, 0, 0, 5_000, "")
 
 	run := e.enqueue(t)
@@ -641,5 +641,36 @@ func TestBotOpsSettingsValidation(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	if out.Bot.MaxRetries != 3 || out.Bot.BudgetDailyUSD != 1.5 {
 		t.Fatalf("partial patch clobbered ops: %+v", out.Bot)
+	}
+}
+
+// A retried run reuses its single prompt row: no duplicate task rows, and
+// the history handed to the agent never already contains the task.
+func TestBotRunRetryReusesPromptRow(t *testing.T) {
+	e := newOpsEnv(t, storage.Bot{MaxRetries: 2}, boom, boom, answerStep(3, 2))
+	run := e.enqueue(t)
+	e.start(t)
+	waitForBotRun(t, e.runs, run.ID, "succeeded")
+
+	msgs := e.s.deps.Msgs.(*fakeMsgs)
+	tasks := 0
+	for _, m := range msgs.forConv(e.conv.ID, "u-1") {
+		if m.Role == "user" && m.Content == "sweep the inbox" {
+			tasks++
+			if m.ClientMessageID != "run:"+run.ID {
+				t.Fatalf("prompt client id = %q", m.ClientMessageID)
+			}
+		}
+	}
+	if tasks != 1 {
+		t.Fatalf("task rows = %d, want 1", tasks)
+	}
+	agent := e.agent
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	for _, h := range agent.lastHistory {
+		if h.Content == "sweep the inbox" {
+			t.Fatalf("history already contains the task: %+v", agent.lastHistory)
+		}
 	}
 }

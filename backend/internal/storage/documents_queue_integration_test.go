@@ -442,3 +442,32 @@ func TestRagReliabilityMigrationUpDown(t *testing.T) {
 		t.Fatalf("pending rows must go back to processing: %d %v", n, err)
 	}
 }
+
+// A held row (upload still storing its original) is not claimable until
+// ReleaseHold; claim ignores it meanwhile.
+func TestHeldDocumentNotClaimableUntilReleased(t *testing.T) {
+	_, repo, userID := queueFixture(t)
+	ctx := context.Background()
+	d := newDoc(userID, nil, "hold-hash", 10)
+	d.NextAttemptAt = time.Now().Add(10 * time.Minute)
+	created, err := repo.CreateChecked(ctx, d, DocQuota{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.ClaimNext(ctx); err != nil || (got != nil && got.ID == created.ID) {
+		t.Fatalf("held document was claimed: %v %+v", err, got)
+	}
+	if err := repo.ReleaseHold(ctx, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ { // other tests' pending rows may be claimed first
+		got, err := repo.ClaimNext(ctx)
+		if err != nil || got == nil {
+			t.Fatalf("released document not claimable: %v %+v", err, got)
+		}
+		if got.ID == created.ID {
+			return
+		}
+	}
+	t.Fatal("released document never claimed")
+}

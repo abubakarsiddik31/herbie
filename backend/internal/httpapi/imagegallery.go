@@ -535,22 +535,3 @@ func (s *Server) handleGenerateImage(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"images": out})
 }
-
-// purgeImageObjects removes the stored bytes of the user's images in a
-// conversation or project (both empty = every image of the user) ahead of the
-// row deletion that cascades the gallery rows. Best effort, like documents.
-func (s *Server) purgeImageObjects(ctx context.Context, userID, convID, projectID string) {
-	if s.deps.Images == nil || s.deps.Objects == nil {
-		return
-	}
-	keys, err := s.deps.Images.ObjectKeys(ctx, userID, convID, projectID)
-	if err != nil {
-		s.deps.Log.Error("list image objects failed", "err", err)
-		return
-	}
-	for _, k := range keys {
-		if err := s.deps.Objects.Delete(ctx, k); err != nil {
-			s.deps.Log.Warn("delete image object failed", "key", k, "err", err)
-		}
-	}
-}

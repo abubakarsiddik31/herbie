@@ -113,12 +113,13 @@ func waitForTitle(t *testing.T, convs *fakeConvos, convID, want string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if c, ok := convs.convs[convID]; ok && c.Title == want {
+		if c, ok := convs.get(convID); ok && c.Title == want {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("title never became %q: %+v", want, convs.convs[convID])
+	c, _ := convs.get(convID)
+	t.Fatalf("title never became %q: %+v", want, c)
 }
 
 func TestAutotitleAppliesOnceAndRecordsUsage(t *testing.T) {
