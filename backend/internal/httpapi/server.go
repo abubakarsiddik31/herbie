@@ -257,6 +257,8 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("GET /api/search/messages", s.handleSearchMessages)
 	authed.HandleFunc("GET /api/conversations", s.handleListConversations)
 	authed.HandleFunc("POST /api/conversations", s.handleCreateConversation)
+	authed.HandleFunc("POST /api/conversations/import", s.handleImportConversations)
+	authed.HandleFunc("POST /api/shared/{token}/fork", s.handleForkShared)
 	authed.HandleFunc("GET /api/conversations/{id}", s.handleGetConversation)
 	authed.HandleFunc("PATCH /api/conversations/{id}", s.handlePatchConversation)
 	authed.HandleFunc("DELETE /api/conversations/{id}", s.handleDeleteConversation)

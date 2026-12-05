@@ -93,10 +93,10 @@ var _ PendingStore = (*storage.PendingCalls)(nil)
 
 // ShareStore bridges public conversation links to storage.
 type ShareStore interface {
-	Share(ctx context.Context, convID, userID, tokenHash string) (string, bool, error)
+	Share(ctx context.Context, convID, userID, tokenHash string, opts storage.ShareOptions) (bool, error)
 	Unshare(ctx context.Context, convID, userID string) error
-	SharedHash(ctx context.Context, convID, userID string) (string, error)
-	Resolve(ctx context.Context, tokenHash string) (string, string, error)
+	State(ctx context.Context, convID, userID string) (storage.ShareState, error)
+	Resolve(ctx context.Context, tokenHash string) (storage.ShareLink, error)
 }
 
 var _ ShareStore = (*storage.Shares)(nil)
