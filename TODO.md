@@ -82,7 +82,7 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 One server codebase serves self-hosting and an optional hosted SaaS; the Tauri desktop app is a thin client for either (no local-only mode in v1).
 
 **Org adoption (P1 for open-source viability)**
-- [ ] Licensing and governance: choose the license (AGPLv3 vs Apache-2.0 + commercial add-ons), CLA/DCO, SECURITY.md (disclosure policy), CONTRIBUTING, CODE_OF_CONDUCT, third-party license inventory/SBOM, public roadmap.
+- [ ] Licensing and governance: AGPL-3.0-or-later chosen 2026-12-05 (LICENSE, README and CONTRIBUTING updated; DCO sign-off); remaining: dual-license/commercial terms for orgs that cannot use AGPL, SPDX headers, SBOM/third-party license audit for AGPL compatibility, SECURITY.md (disclosure policy), CONTRIBUTING, CODE_OF_CONDUCT, third-party license inventory/SBOM, public roadmap.
 - [ ] Deployment: official Helm chart + Kubernetes manifests, production compose, HA guidance (Postgres/Weaviate/MinIO), air-gapped/offline install (local models via Ollama/vLLM, no phone-home), signed container images (cosign), reproducible releases, upgrade/rollback guide, versioned migration policy.
 - [ ] Identity: OIDC/SAML SSO, SCIM provisioning, group-to-role mapping, enforced MFA, domain-restricted signup, org-wide API key policies.
 - [ ] Multi-tenancy: organizations/workspaces, roles and permissions (owner/admin/member/viewer), shared projects/bots/prompts/knowledge bases, per-org quotas and model/provider allowlists.
@@ -91,6 +91,8 @@ One server codebase serves self-hosting and an optional hosted SaaS; the Tauri d
 - [ ] Operability: Prometheus metrics + Grafana dashboards, health/readiness (done), backup/restore drills (done), admin CLI, support bundle command, documented SLOs.
 - [ ] Reach for orgs: i18n, accessibility (WCAG AA), signed desktop installers (MSI/pkg/deb) with silent install and managed config (MDM) for server URL.
 - [ ] SaaS (only if hosted): Stripe billing and plans, signup abuse controls, transactional email, status page, terms/privacy.
+
+**Platform direction (decided 2026-12-05):** Herbie is an agent runtime with a UI, not just a chat app. Order: public API + keys + OpenAPI + webhooks (OpenAI-compatible endpoint); workspaces/roles/SSO; plugin/tool-pack manifests with admin approval and shareable templates; SDKs (TS/Python) + CLI + embeds; marketplace last. All clients (chat, desktop, bots, workflows, API) share one permission, budget and audit layer.
 
 ### Release sequence
 
