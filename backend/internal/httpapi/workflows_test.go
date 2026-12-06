@@ -43,6 +43,13 @@ func newFakeWorkflowStore() *fakeWorkflowStore {
 func (f *fakeWorkflowStore) Create(_ context.Context, w storage.Workflow) (storage.Workflow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if w.TemplateID != "" {
+		for _, existing := range f.workflows {
+			if existing.UserID == w.UserID && existing.TemplateID == w.TemplateID {
+				return storage.Workflow{}, storage.ErrDuplicate
+			}
+		}
+	}
 	if w.ID == "" {
 		w.ID = uuid.NewString()
 	}
@@ -154,6 +161,20 @@ func (f *fakeWorkflowStore) Get(_ context.Context, id, userID string) (storage.W
 		return storage.Workflow{}, storage.ErrNotFound
 	}
 	return w, nil
+}
+
+func (f *fakeWorkflowStore) GetByTemplate(_ context.Context, userID, templateID string) (storage.Workflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if templateID == "" {
+		return storage.Workflow{}, storage.ErrNotFound
+	}
+	for _, w := range f.workflows {
+		if w.UserID == userID && w.TemplateID == templateID {
+			return w, nil
+		}
+	}
+	return storage.Workflow{}, storage.ErrNotFound
 }
 
 func (f *fakeWorkflowStore) GetByWebhookSlug(_ context.Context, slug string) (storage.Workflow, error) {

@@ -18,19 +18,14 @@ import {
   useRegenerateRoutineWebhook,
   useUpdateRoutine,
 } from "@/features/bots/useBots";
+import { TimezoneSelect } from "@/components/ui/timezone-select";
+import {
+  browserTimezone,
+  isValidTimezone,
+  timezoneLabel,
+} from "@/lib/timezones";
 
-export const ROUTINE_TIMEZONES = [
-  "UTC",
-  "Asia/Dhaka",
-  "America/New_York",
-  "America/Los_Angeles",
-  "Europe/London",
-  "Europe/Berlin",
-  "Asia/Tokyo",
-  "Asia/Singapore",
-  "Asia/Kolkata",
-  "Australia/Sydney",
-] as const;
+export { ROUTINE_TIMEZONES } from "@/lib/timezones";
 
 interface Props {
   open: boolean;
@@ -50,9 +45,11 @@ export function RoutineFormDialog({ open, onOpenChange, botId, routine }: Props)
 
   const [name, setName] = useState("");
   const [schedule, setSchedule] = useState("");
-  const [timezone, setTimezone] = useState<string>("UTC");
+  const [browserTz] = useState(browserTimezone);
+  const [timezone, setTimezone] = useState<string>(browserTz);
   const [prompt, setPrompt] = useState("");
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [timezoneError, setTimezoneError] = useState<string | null>(null);
   const [triggerType, setTriggerType] = useState<RoutineTriggerType>("cron");
   // Held locally so a regenerated secret shows immediately — the `routine`
   // prop is a snapshot taken when the dialog opened.
@@ -66,15 +63,16 @@ export function RoutineFormDialog({ open, onOpenChange, botId, routine }: Props)
     if (open) {
       setName(routine?.name ?? "");
       setSchedule(routine?.schedule ?? "");
-      setTimezone(routine?.timezone ?? "UTC");
+      setTimezone(routine?.timezone ?? browserTz);
       setPrompt(routine?.prompt ?? "");
       setScheduleError(null);
+      setTimezoneError(null);
       setTriggerType(routine?.triggerType ?? "cron");
       setWebhookPath(routine?.webhookPath ?? "");
       setConfirmRegen(false);
       setCopied(false);
     }
-  }, [open, routine]);
+  }, [open, routine, browserTz]);
 
   const isWebhook = triggerType === "webhook";
   // A webhook URL exists only once the routine is saved as a webhook routine.
@@ -109,6 +107,11 @@ export function RoutineFormDialog({ open, onOpenChange, botId, routine }: Props)
     e.preventDefault();
     if (!canSubmit) return;
     setScheduleError(null);
+    setTimezoneError(null);
+    if (!isWebhook && !isValidTimezone(timezone.trim())) {
+      setTimezoneError(`Unknown timezone "${timezone.trim()}". Pick one from the list.`);
+      return;
+    }
     const body = {
       name: name.trim(),
       schedule: isWebhook ? "" : schedule.trim(),
@@ -127,7 +130,11 @@ export function RoutineFormDialog({ open, onOpenChange, botId, routine }: Props)
       onOpenChange(false);
     } catch (err) {
       if (err instanceof ApiError && err.code === "invalid_schedule") {
-        setScheduleError(err.message);
+        if (/timezone/i.test(err.message)) {
+          setTimezoneError(err.message);
+        } else {
+          setScheduleError(err.message);
+        }
         toast.error(err.message);
       } else {
         toast.error(err instanceof ApiError ? err.message : "Failed to save routine");
@@ -249,7 +256,8 @@ export function RoutineFormDialog({ open, onOpenChange, botId, routine }: Props)
                     required
                   />
                   <p id="routine-schedule-hint" className="text-[10px] text-muted-foreground">
-                    m h dom mon dow — e.g. "0 8 * * 1-5" = weekdays 08:00
+                    m h dom mon dow — e.g. "0 8 * * 1-5" = weekdays at 08:00 in the timezone
+                    below
                   </p>
                   {scheduleError && (
                     <p role="alert" className="text-xs text-destructive">
@@ -260,18 +268,24 @@ export function RoutineFormDialog({ open, onOpenChange, botId, routine }: Props)
 
                 <div className="grid gap-1.5">
                   <Label htmlFor="routine-timezone">Timezone</Label>
-                  <select
+                  <TimezoneSelect
                     id="routine-timezone"
                     value={timezone}
-                    onChange={(e) => setTimezone(e.target.value)}
-                    className="h-9 w-full rounded-md border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                  >
-                    {ROUTINE_TIMEZONES.map((tz) => (
-                      <option key={tz} value={tz}>
-                        {tz}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(value) => {
+                      setTimezone(value);
+                      setTimezoneError(null);
+                    }}
+                  />
+                  <p className="text-[10px] text-muted-foreground">
+                    Schedule times are interpreted in {timezoneLabel(timezone)}.
+                    {timezone !== browserTz &&
+                      ` Your browser is in ${timezoneLabel(browserTz)}.`}
+                  </p>
+                  {timezoneError && (
+                    <p role="alert" className="text-xs text-destructive">
+                      {timezoneError}
+                    </p>
+                  )}
                 </div>
               </>
             )}

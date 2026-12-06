@@ -60,6 +60,7 @@ func provisionWebhookTrigger() (slug, secret string, err error) {
 type WorkflowStore interface {
 	Create(ctx context.Context, w storage.Workflow) (storage.Workflow, error)
 	Get(ctx context.Context, id, userID string) (storage.Workflow, error)
+	GetByTemplate(ctx context.Context, userID, templateID string) (storage.Workflow, error)
 	GetByWebhookSlug(ctx context.Context, slug string) (storage.Workflow, error)
 	List(ctx context.Context, userID string) ([]storage.Workflow, error)
 	ListActiveTools(ctx context.Context, userID string) ([]storage.Workflow, error)
@@ -114,6 +115,7 @@ type workflowDTO struct {
 	ScheduleTimezone    string          `json:"scheduleTimezone"`
 	NextRunAt           *string         `json:"nextRunAt"`
 	Version             int             `json:"version"`
+	TemplateID          string          `json:"templateId"`
 }
 
 func toWorkflowDTO(w storage.Workflow) workflowDTO {
@@ -133,6 +135,7 @@ func toWorkflowDTO(w storage.Workflow) workflowDTO {
 		ScheduleTimezone:    w.ScheduleTimezone,
 		NextRunAt:           next,
 		Version:             w.Version,
+		TemplateID:          w.TemplateID,
 		ID:                  w.ID,
 		Name:                w.Name,
 		Description:         w.Description,

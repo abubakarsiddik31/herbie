@@ -107,7 +107,7 @@ describe("workflow P1 UI", () => {
     withClient(<WorkflowSettingsDialog workflow={workflow} open onOpenChange={() => {}} onSave={onSave} />);
 
     expect(screen.getByDisplayValue("0 9 * * 1-5")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("Europe/Berlin")).toBeInTheDocument();
+    expect((screen.getByLabelText("Timezone") as HTMLSelectElement).value).toBe("Europe/Berlin");
 
     await user.click(await screen.findByRole("button", { name: "Restore" }));
     await waitFor(() => expect(rollbackBodies).toEqual([{ version: 2 }]));

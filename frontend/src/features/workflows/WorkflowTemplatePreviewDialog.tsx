@@ -10,13 +10,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { getNodeDefinition } from "./nodeTypes";
-import type { WorkflowExample } from "./exampleWorkflows";
+import { workflowTemplateIcon, type WorkflowTemplate } from "./useWorkflowTemplates";
 
 interface WorkflowTemplatePreviewDialogProps {
-  template: WorkflowExample | null;
+  template: WorkflowTemplate | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onUseTemplate: (template: WorkflowExample) => void;
+  onUseTemplate: (template: WorkflowTemplate) => void;
   isCloning?: boolean;
 }
 
@@ -29,7 +29,7 @@ export function WorkflowTemplatePreviewDialog({
 }: WorkflowTemplatePreviewDialogProps) {
   if (!template) return null;
 
-  const Icon = template.icon;
+  const Icon = workflowTemplateIcon(template.icon);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -96,6 +96,30 @@ export function WorkflowTemplatePreviewDialog({
               </div>
             </div>
 
+            {/* What this template needs from you */}
+            {template.needs.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="font-semibold text-foreground text-xs uppercase tracking-wider text-muted-foreground/80">
+                  Needs
+                </p>
+                {template.needs.map((need) => (
+                  <p key={need.label} className="flex items-center gap-2 text-[11px]">
+                    <Check
+                      className={`size-3.5 shrink-0 ${need.available ? "text-emerald-500" : "text-amber-500"}`}
+                    />
+                    <span className="font-medium text-foreground">{need.label}</span>
+                    {!need.available && need.needs && (
+                      <span className="text-amber-700 dark:text-amber-400">— {need.needs}</span>
+                    )}
+                  </p>
+                ))}
+              </div>
+            )}
+
+            <p className="text-[11px] text-muted-foreground">
+              Templates are created inactive — review the graph, then turn the workflow on.
+            </p>
+
             {/* Special capabilities */}
             {template.exposeAsTool && (
               <div className="rounded-xl border border-primary/30 bg-primary/5 p-3 flex items-start gap-2.5">
@@ -123,7 +147,7 @@ export function WorkflowTemplatePreviewDialog({
             className="gap-2 shadow-xs"
           >
             <Check className="size-3.5" />
-            <span>{isCloning ? "Cloning..." : "Use This Template"}</span>
+            <span>{isCloning ? "Cloning..." : template.workflow ? "Open Workflow" : "Use This Template"}</span>
           </Button>
         </DialogFooter>
       </DialogContent>

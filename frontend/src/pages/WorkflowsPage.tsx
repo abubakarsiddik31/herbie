@@ -35,10 +35,11 @@ import {
   useWorkflows,
 } from "@/features/workflows/useWorkflows";
 import {
-  EXAMPLE_CATEGORIES,
-  EXAMPLE_WORKFLOWS,
-  type WorkflowExample,
-} from "@/features/workflows/exampleWorkflows";
+  useInstantiateWorkflowTemplate,
+  useWorkflowTemplates,
+  workflowTemplateIcon,
+  type WorkflowTemplate,
+} from "@/features/workflows/useWorkflowTemplates";
 import { WorkflowTemplatePreviewDialog } from "@/features/workflows/WorkflowTemplatePreviewDialog";
 import type { Workflow } from "@/lib/types";
 
@@ -46,6 +47,13 @@ export function WorkflowsPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { data: workflows, isLoading } = useWorkflows();
+  const {
+    data: templates = [],
+    isLoading: templatesLoading,
+    isError: templatesError,
+    refetch: refetchTemplates,
+  } = useWorkflowTemplates();
+  const instantiateTemplate = useInstantiateWorkflowTemplate();
   const createWorkflow = useCreateWorkflow();
   const updateWorkflow = useUpdateWorkflow();
   const deleteWorkflow = useDeleteWorkflow();
@@ -78,7 +86,7 @@ export function WorkflowsPage() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [pendingDelete, setPendingDelete] = useState<Workflow | null>(null);
-  const [previewTemplate, setPreviewTemplate] = useState<WorkflowExample | null>(null);
+  const [previewTemplate, setPreviewTemplate] = useState<WorkflowTemplate | null>(null);
   const [cloningId, setCloningId] = useState<string | null>(null);
 
   // Filtered user workflows
@@ -90,8 +98,12 @@ export function WorkflowsPage() {
   }, [workflows, search]);
 
   // Filtered template gallery
+  const templateCategories = useMemo(
+    () => ["All", ...Array.from(new Set(templates.map((t) => t.category)))],
+    [templates],
+  );
   const filteredTemplates = useMemo(() => {
-    return EXAMPLE_WORKFLOWS.filter((t) => {
+    return templates.filter((t) => {
       if (templateCategory !== "All" && t.category !== templateCategory) {
         return false;
       }
@@ -104,7 +116,7 @@ export function WorkflowsPage() {
         t.category.toLowerCase().includes(q)
       );
     });
-  }, [templateCategory, templateSearch]);
+  }, [templates, templateCategory, templateSearch]);
 
   function handleCreateCustom() {
     if (!name.trim()) {
@@ -112,37 +124,49 @@ export function WorkflowsPage() {
       return;
     }
 
-    let initialNodes = [
-      { id: "start", type: "manual", name: "Manual Trigger", position: { x: 100, y: 150 }, data: {} },
-    ];
-    let initialEdges: any[] = [];
-    let triggerType = "manual";
-    let exposeAsTool = false;
-    let toolName = "";
-    let toolDescription = "";
-
     if (selectedTemplateId !== "blank") {
-      const tpl = EXAMPLE_WORKFLOWS.find((t) => t.id === selectedTemplateId);
+      const tpl = templates.find((t) => t.id === selectedTemplateId);
       if (tpl) {
-        initialNodes = tpl.nodes as any;
-        initialEdges = tpl.edges as any;
-        triggerType = tpl.triggerType;
-        exposeAsTool = Boolean(tpl.exposeAsTool);
-        toolName = tpl.toolName || "";
-        toolDescription = tpl.toolDescription || "";
+        if (tpl.workflow) {
+          setCreateOpen(false);
+          navigate(`/workflows/${tpl.workflow.id}`);
+          return;
+        }
+        instantiateTemplate.mutate(
+          { id: tpl.id, name: name.trim(), description: description.trim() },
+          {
+            onSuccess: (res) => {
+              toast.success(
+                res.created ? `Created workflow from "${tpl.title}"` : "Opened your workflow",
+              );
+              setCreateOpen(false);
+              setName("");
+              setDescription("");
+              navigate(`/workflows/${res.workflow.id}`);
+            },
+            onError: (err) => {
+              toast.error(err instanceof Error ? err.message : "Failed to create workflow from template");
+            },
+          },
+        );
+        return;
       }
     }
+
+    const initialNodes = [
+      { id: "start", type: "manual", name: "Manual Trigger", position: { x: 100, y: 150 }, data: {} },
+    ];
 
     createWorkflow.mutate(
       {
         name: name.trim(),
         description: description.trim(),
-        triggerType,
+        triggerType: "manual",
         nodes: initialNodes,
-        edges: initialEdges,
-        exposeAsTool,
-        toolName,
-        toolDescription,
+        edges: [],
+        exposeAsTool: false,
+        toolName: "",
+        toolDescription: "",
         isActive: true,
       },
       {
@@ -160,34 +184,27 @@ export function WorkflowsPage() {
     );
   }
 
-  function handleUseTemplate(template: WorkflowExample) {
+  async function handleUseTemplate(template: WorkflowTemplate) {
+    if (template.workflow) {
+      setPreviewTemplate(null);
+      navigate(`/workflows/${template.workflow.id}`);
+      return;
+    }
     setCloningId(template.id);
-    createWorkflow.mutate(
-      {
-        name: template.title,
-        description: template.description,
-        triggerType: template.triggerType,
-        nodes: template.nodes,
-        edges: template.edges,
-        exposeAsTool: Boolean(template.exposeAsTool),
-        toolName: template.toolName || "",
-        toolDescription: template.toolDescription || "",
-        isActive: true,
-      },
-      {
-        onSuccess: (created) => {
-          toast.success(`Created workflow from "${template.title}"`);
-          setPreviewTemplate(null);
-          navigate(`/workflows/${created.id}`);
-        },
-        onError: (err) => {
-          toast.error(err instanceof Error ? err.message : "Failed to clone template");
-        },
-        onSettled: () => {
-          setCloningId(null);
-        },
-      }
-    );
+    try {
+      const res = await instantiateTemplate.mutateAsync({ id: template.id });
+      toast.success(
+        res.created
+          ? `Created workflow from "${template.title}" — it's inactive until you turn it on`
+          : "Opened your workflow",
+      );
+      setPreviewTemplate(null);
+      navigate(`/workflows/${res.workflow.id}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to clone template");
+    } finally {
+      setCloningId(null);
+    }
   }
 
   function handleToggleActive(e: React.MouseEvent, w: Workflow) {
@@ -267,7 +284,7 @@ export function WorkflowsPage() {
             <Boxes className="size-3.5 text-primary" />
             <span>Example Templates</span>
             <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-mono h-4">
-              {EXAMPLE_WORKFLOWS.length}
+              {templates.length}
             </Badge>
           </button>
         </div>
@@ -313,8 +330,8 @@ export function WorkflowsPage() {
                   <div className="pt-2">
                     <p className="text-xs font-semibold text-foreground mb-3">Popular Example Workflows:</p>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3 max-w-3xl mx-auto text-left">
-                      {EXAMPLE_WORKFLOWS.slice(0, 3).map((tpl) => {
-                        const Icon = tpl.icon;
+                      {templates.slice(0, 3).map((tpl) => {
+                        const Icon = workflowTemplateIcon(tpl.icon);
                         return (
                           <div
                             key={tpl.id}
@@ -334,7 +351,7 @@ export function WorkflowsPage() {
                               disabled={cloningId === tpl.id}
                               className="mt-3 text-xs w-full justify-between"
                             >
-                              <span>Use Template</span>
+                              <span>{tpl.workflow ? "Open Workflow" : "Use Template"}</span>
                               <ArrowRight className="size-3" />
                             </Button>
                           </div>
@@ -397,6 +414,11 @@ export function WorkflowsPage() {
                               <span>Agent Tool</span>
                             </Badge>
                           )}
+                          {w.templateId && (
+                            <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-mono">
+                              <span>From template</span>
+                            </Badge>
+                          )}
                         </div>
 
                         <Button
@@ -436,7 +458,7 @@ export function WorkflowsPage() {
 
               {/* Category Pills */}
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                {EXAMPLE_CATEGORIES.map((cat) => (
+                {templateCategories.map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -455,10 +477,25 @@ export function WorkflowsPage() {
             </div>
 
             {/* Template Cards Grid */}
+            {templatesLoading ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {[0, 1, 2].map((i) => (
+                  <Skeleton key={i} className="h-44 w-full rounded-xl" />
+                ))}
+              </div>
+            ) : templatesError ? (
+              <div className="rounded-2xl border border-dashed border-border p-10 text-center space-y-3">
+                <p className="text-xs text-muted-foreground">Could not load templates.</p>
+                <Button variant="outline" size="sm" onClick={() => refetchTemplates()}>
+                  Retry
+                </Button>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredTemplates.map((tpl) => {
-                const Icon = tpl.icon;
+                const Icon = workflowTemplateIcon(tpl.icon);
                 const isCloning = cloningId === tpl.id;
+                const missingNeeds = tpl.needs.filter((n) => !n.available);
                 return (
                   <Card
                     key={tpl.id}
@@ -486,6 +523,14 @@ export function WorkflowsPage() {
                       <p className="text-[11px] text-muted-foreground line-clamp-2 mt-1 leading-relaxed">
                         {tpl.description}
                       </p>
+                      {missingNeeds.length > 0 && (
+                        <p
+                          className="text-[11px] text-amber-700 dark:text-amber-400 mt-1"
+                          title={missingNeeds.map((n) => n.needs ?? n.label).join("; ")}
+                        >
+                          Needs: {missingNeeds.map((n) => n.label).join(", ")}
+                        </p>
+                      )}
                     </div>
 
                     <div className="mt-4 pt-3 border-t border-border/60 flex items-center justify-between gap-2">
@@ -510,7 +555,7 @@ export function WorkflowsPage() {
                           className="h-7 text-xs gap-1 shadow-2xs"
                         >
                           <Plus className="size-3" />
-                          <span>{isCloning ? "Cloning..." : "Use"}</span>
+                          <span>{tpl.workflow ? "Open" : isCloning ? "Cloning..." : "Use"}</span>
                         </Button>
                       </div>
                     </div>
@@ -518,6 +563,7 @@ export function WorkflowsPage() {
                 );
               })}
             </div>
+            )}
           </div>
         )}
       </div>
@@ -591,8 +637,8 @@ export function WorkflowsPage() {
                 </button>
 
                 {/* Example blueprints */}
-                {EXAMPLE_WORKFLOWS.map((t) => {
-                  const Icon = t.icon;
+                {templates.map((t) => {
+                  const Icon = workflowTemplateIcon(t.icon);
                   const isSelected = selectedTemplateId === t.id;
                   return (
                     <button
@@ -626,8 +672,8 @@ export function WorkflowsPage() {
             <Button variant="outline" size="sm" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button variant="brand" size="sm" onClick={handleCreateCustom} disabled={createWorkflow.isPending || !name.trim()}>
-              {createWorkflow.isPending ? "Creating…" : "Create & Open Canvas"}
+            <Button variant="brand" size="sm" onClick={handleCreateCustom} disabled={createWorkflow.isPending || instantiateTemplate.isPending || !name.trim()}>
+              {createWorkflow.isPending || instantiateTemplate.isPending ? "Creating…" : "Create & Open Canvas"}
             </Button>
           </DialogFooter>
         </DialogContent>

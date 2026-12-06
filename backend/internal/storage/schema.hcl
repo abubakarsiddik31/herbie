@@ -1422,6 +1422,11 @@ table "workflows" {
     null    = false
     default = 1
   }
+  column "template_id" {
+    type    = text
+    null    = false
+    default = ""
+  }
   primary_key {
     columns = [column.id]
   }
@@ -1446,6 +1451,11 @@ table "workflows" {
   index "idx_workflows_scheduled" {
     columns = [column.trigger_type]
     where   = sql("is_active = true AND trigger_type = 'schedule'")
+  }
+  index "idx_workflows_user_template" {
+    unique  = true
+    columns = [column.user_id, column.template_id]
+    where   = sql("template_id <> ''")
   }
 }
 

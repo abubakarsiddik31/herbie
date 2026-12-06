@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api";
+import { browserTimezone } from "@/lib/timezones";
 import type { BotRoutine } from "@/lib/types";
 import { RoutineFormDialog } from "./RoutineFormDialog";
 
@@ -61,10 +62,38 @@ describe("RoutineFormDialog", () => {
     expect(h.create.mock.calls[0]?.[0]).toEqual({
       name: "Morning digest",
       schedule: "0 8 * * 1-5",
-      timezone: "UTC",
+      timezone: browserTimezone(),
       prompt: "Summarize yesterday's emails.",
       triggerType: "cron",
     });
+  });
+
+  it("keeps a stored zone outside the defaults selectable and explains the schedule zone", () => {
+    render(
+      <RoutineFormDialog
+        open
+        onOpenChange={vi.fn()}
+        botId="bot-1"
+        routine={{ ...WEBHOOK_ROUTINE, triggerType: "cron", webhookPath: "", timezone: "America/Chicago", schedule: "0 8 * * *" }}
+      />,
+    );
+    const select = screen.getByLabelText("Timezone") as HTMLSelectElement;
+    expect(select.value).toBe("America/Chicago");
+    expect(screen.getByText(/interpreted in America\/Chicago/)).toBeInTheDocument();
+  });
+
+  it("rejects an unknown timezone client-side under the timezone field", async () => {
+    render(
+      <RoutineFormDialog
+        open
+        onOpenChange={vi.fn()}
+        botId="bot-1"
+        routine={{ ...WEBHOOK_ROUTINE, triggerType: "cron", webhookPath: "", timezone: "Mars/Phobos", schedule: "0 8 * * *" }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText(/Unknown timezone "Mars\/Phobos"/)).toBeInTheDocument();
+    expect(h.update).not.toHaveBeenCalled();
   });
 
   it("shows the server's invalid_schedule message inline under the schedule field", async () => {

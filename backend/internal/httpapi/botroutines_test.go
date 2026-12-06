@@ -252,7 +252,7 @@ func TestParseRoutineSchedule(t *testing.T) {
 		{name: "descriptor not supported", schedule: "@hourly", timezone: "UTC", wantErr: "invalid 5-field cron schedule"},
 		{name: "unknown timezone", schedule: "0 * * * *", timezone: "Mars/Phobos", wantErr: `unknown timezone "Mars/Phobos"`},
 	} {
-		sched, err := parseRoutineSchedule(tc.schedule, tc.timezone)
+		sched, loc, err := parseRoutineSchedule(tc.schedule, tc.timezone)
 		if tc.wantErr == "" {
 			if err != nil {
 				t.Fatalf("%s: unexpected error: %v", tc.name, err)
@@ -260,7 +260,7 @@ func TestParseRoutineSchedule(t *testing.T) {
 			// A compiled schedule must produce future occurrences in the
 			// routine's own timezone.
 			now := time.Now()
-			if next := sched.Next(now); !next.After(now) {
+			if next := sched.Next(now.In(loc)); !next.After(now) {
 				t.Fatalf("%s: Next(%v) = %v, want a later time", tc.name, now, next)
 			}
 			continue
@@ -271,6 +271,22 @@ func TestParseRoutineSchedule(t *testing.T) {
 		if !strings.Contains(err.Error(), tc.wantErr) {
 			t.Fatalf("%s: error %q does not contain %q", tc.name, err.Error(), tc.wantErr)
 		}
+	}
+}
+
+// TestBotRoutineDTONextRunInZone: nextRunAt must be the next occurrence in
+// the routine's timezone, matching what the scheduler fires — 08:00 in
+// Asia/Dhaka (UTC+6) is 02:00Z, not 08:00Z.
+func TestBotRoutineDTONextRunInZone(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	dto := toBotRoutineDTO(storage.BotRoutine{
+		Schedule:  "0 8 * * *",
+		Timezone:  "Asia/Dhaka",
+		CreatedAt: created,
+		UpdatedAt: created,
+	})
+	if dto.NextRunAt == nil || *dto.NextRunAt != "2026-01-01T02:00:00.000Z" {
+		t.Fatalf("nextRunAt = %v, want 2026-01-01T02:00:00.000Z (08:00 Asia/Dhaka)", dto.NextRunAt)
 	}
 }
 

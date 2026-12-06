@@ -33,6 +33,7 @@ Build in order. One branch per item, merge to `main` before starting the next.
 - [x] **16. Sidebar Apps & MCP Integrations**: Apps & MCP integrated directly inside the main navigation list alongside Projects and Workflows; Model Context Protocol (MCP) server endpoint at POST /api/mcp and client bridge for external MCP servers with SSRF protection; comprehensive Tools & Apps settings tab with method badges, approval gating, and live toggles.
 - [x] **17. App Linking via Model Context Protocol (MCP) and Presets**: Full app linking pipeline allowing any Chat App (GitHub, Slack, Google Calendar) to be linked via external MCP servers or OAuth; App MCP presets for GitHub, Slack, Google Calendar with URL templates, header builders, live testing, and tool discovery; unified LinkAppDialog accessible across Sidebar, In-Chat AppConnectCard, and Settings Tools tab; seamless chat agent tool execution for MCP-linked apps.
 - [x] **18. 1-Click Curated MCP Catalog & Built-in Engine**: Zero-configuration curated MCP apps (GitHub, Slack, Google Calendar, Web Reader, Code Sandbox) with 1-click Link/Unlink; server-side built-in execution engine eliminating manual server setup; 1-click controls in Sidebar, Settings, and in-chat AppConnectCard with optional token accordion and developer custom server fallback.
+- [x] **19. Tauri Desktop App** (#54 baseline, #57 native): Tauri 2 thin client for a Herbie server (no local-only mode); system tray, window-state restore, native notifications, global shortcut, offline screen. Release bundles are unsigned (see `desktop/GUIDE.md`).
 
 ## Capability audit — 2026-11-16
 
@@ -58,9 +59,9 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 - [x] Attachments 2.0 (persist, auto-ingest, paste/drag-drop, quotas, image OCR done; audio/video transcription done in #40): persist chat attachments as documents, auto-ingest into the conversation/project corpus, OCR/vision, audio/video transcription, paste/drag-drop, larger limits under quotas.
 - [x] Voice 2.0 (server STT fallback, TTS read-aloud, hands-free voice mode, #32): server-side STT fallback for Firefox/Safari, TTS read-aloud, hands-free voice mode with interruption, per-message play.
 - [x] MCP 2.0 (see docs/mcp.md; elicitation is declined in chat, no per-user custom catalog table): resources/prompts, elicitation, progress, auth-challenge re-auth, tool annotations in approval cards, catalog CRUD/discovery (golem v1.1 APIs).
-- [ ] Bots 2.0: ~~in-app/email/webhook notifications, run inbox, retries/backoff, failure alerts, per-bot budgets~~ (done, feat/bots-2); remaining: clearer timezone UX. Template gallery done (#44, `bots.template_id`); skills library added (#45, docs/skills.md). Inbound triggers (#47) and open work list + follow-ups (#49) added.
-- [x] Workflows 2.0 (P1): cron/schedule trigger, retries and error branches, loops, versioning + rollback, run replay (done, feat/workflows-2); remaining: template gallery.
-- [ ] Workflows template gallery.
+- [x] Bots 2.0: ~~in-app/email/webhook notifications, run inbox, retries/backoff, failure alerts, per-bot budgets~~ (done, feat/bots-2); timezone UX cleared up (full IANA list with GMT-offset labels, browser-zone default, dual-zone next-run display, backend `nextRunAt` computed in the routine's zone). Template gallery done (#44, `bots.template_id`); skills library added (#45, docs/skills.md). Inbound triggers (#47) and open work list + follow-ups (#49) added.
+- [x] Workflows 2.0 (P1): cron/schedule trigger, retries and error branches, loops, versioning + rollback, run replay (done, feat/workflows-2); template gallery done (backend catalog, `workflows.template_id`).
+- [x] Workflows template gallery: backend catalog (`internal/workflowtemplates`, embedded `templates.json` ported from the old frontend examples) with `GET /api/workflow-templates` (per-user credential/model readiness) and idempotent `POST …/{id}/instantiate` (one per user + template, created inactive, fresh webhook slug/secret); gallery/preview/create-dialog rewired to the API, frontend-only examples deleted.
 - [x] Sharing/export 2.0: fork shared chat, link expiry/password, JSON/PDF export, import ChatGPT/Claude exports.
 - [x] Models 2.0: user BYOK, admin-managed catalog, automatic fallback/router, reasoning-effort and max-token controls, context-budget UI.
 - [x] Golem adoption: `guard` for moderation, deferred tools/tool search for large catalogs, `WithSessionRequired`, `SummarizeHistory`, prompt-context seam, OpenAI reasoning replay.
@@ -82,14 +83,14 @@ Golem is on v1.1.0; its new seams are called out where they unlock an item.
 One server codebase serves self-hosting and an optional hosted SaaS; the Tauri desktop app is a thin client for either (no local-only mode in v1).
 
 **Org adoption (P1 for open-source viability)**
-- [ ] Licensing and governance: AGPL-3.0-or-later chosen 2026-12-05 (LICENSE, README and CONTRIBUTING updated; DCO sign-off); remaining: dual-license/commercial terms for orgs that cannot use AGPL, SPDX headers, SBOM/third-party license audit for AGPL compatibility, SECURITY.md (disclosure policy), CONTRIBUTING, CODE_OF_CONDUCT, third-party license inventory/SBOM, public roadmap.
+- [ ] Licensing and governance: AGPL-3.0-or-later chosen 2026-12-05 (LICENSE, README and CONTRIBUTING updated; DCO sign-off; SECURITY.md disclosure policy, CONTRIBUTING and CODE_OF_CONDUCT present); remaining: dual-license/commercial terms for orgs that cannot use AGPL, SPDX headers, SBOM/third-party license audit + inventory for AGPL compatibility, public roadmap.
 - [ ] Deployment: official Helm chart + Kubernetes manifests, production compose, HA guidance (Postgres/Weaviate/MinIO), air-gapped/offline install (local models via Ollama/vLLM, no phone-home), signed container images (cosign), reproducible releases, upgrade/rollback guide, versioned migration policy.
 - [ ] Identity: OIDC/SAML SSO, SCIM provisioning, group-to-role mapping, enforced MFA, domain-restricted signup, org-wide API key policies.
 - [ ] Multi-tenancy: organizations/workspaces, roles and permissions (owner/admin/member/viewer), shared projects/bots/prompts/knowledge bases, per-org quotas and model/provider allowlists.
 - [ ] Governance and compliance: retention and legal-hold policies, PII redaction, audit log export (SIEM/webhook/syslog), data residency notes, DLP/content policy hooks, admin-visible usage and cost reports, SOC2/GDPR documentation pack, DPA template.
 - [ ] Integration: public API + API keys + OpenAI-compatible endpoint, webhooks, SSO-aware MCP/connector admin controls, org-managed provider keys and model catalog (BYOK per org).
 - [ ] Operability: Prometheus metrics + Grafana dashboards, health/readiness (done), backup/restore drills (done), admin CLI, support bundle command, documented SLOs.
-- [ ] Reach for orgs: i18n, accessibility (WCAG AA), signed desktop installers (MSI/pkg/deb) with silent install and managed config (MDM) for server URL.
+- [ ] Reach for orgs: i18n, accessibility (WCAG AA), signed desktop installers (MSI/pkg/deb; desktop baseline + native merged as #54/#57 with unsigned bundles per `desktop/GUIDE.md`) with silent install and managed config (MDM) for server URL.
 - [ ] SaaS (only if hosted): Stripe billing and plans, signup abuse controls, transactional email, status page, terms/privacy.
 
 **Platform direction (decided 2026-12-05):** Herbie is an agent runtime with a UI, not just a chat app. Order: public API + keys + OpenAPI + webhooks (OpenAI-compatible endpoint); workspaces/roles/SSO; plugin/tool-pack manifests with admin approval and shareable templates; SDKs (TS/Python) + CLI + embeds; marketplace last. All clients (chat, desktop, bots, workflows, API) share one permission, budget and audit layer.
@@ -100,6 +101,16 @@ One server codebase serves self-hosting and an optional hosted SaaS; the Tauri d
 2. **Knowledge & memory** — OCR, re-index, attachments, memory 2.0, conversation UX.
 3. **Voice & creation** — STT/TTS/voice mode, file generation + canvas, image generation.
 4. **Research & reach** — deep research, connectors, notifications/PWA, teams/SSO.
+
+### Next up (ordered, one branch per item)
+
+1. Bots 2.0 timezone UX (P1 leftover above) — full IANA list with GMT-offset labels, default to the browser zone, dual-zone next-run display; includes the backend `nextRunAt` zone fix. (done, `feat/bot-timezone-ux`)
+2. Workflows template gallery (P1 leftover above) — promote the frontend examples to a backend catalog mirroring bot templates (`workflows.template_id`, list/instantiate, created inactive). (done, `feat/bot-timezone-ux`)
+3. Public API (platform direction above) — API keys, OpenAI-compatible chat endpoint, OpenAPI, webhooks. Execution plan: `docs/plans/public-api.md` (stateless completions first; scoped per-user keys: `feat/api-keys` -> models -> completions -> streaming -> UI -> OpenAPI; outbound webhooks phase 2).
+4. Collaboration / multi-tenancy + workspaces/roles, then Enterprise identity (OIDC/SAML SSO, SCIM) and governance/compliance.
+5. Deployment & operability for orgs — Helm/Kubernetes, signed images/releases, Prometheus/Grafana, admin CLI/support bundle; licensing remainder (dual-license, SPDX, SBOM).
+6. Reach — PWA, i18n, accessibility audit, signed desktop installers; Connector remainders (email/WhatsApp channels, project-scoped imports, built-in Obsidian, richer Slack formatting) slot in with the Public API / connectors work.
+7. SaaS (only if hosted) — billing, abuse controls, transactional email, status page, terms/privacy. Marketplace last.
 
 ## Chat & models — execution plan (approved 2026-11-16)
 
@@ -113,7 +124,7 @@ adversarial plan review before build, adversarial PR review before merge.
 Adversarial plan review 2026-11-16: PROCEED WITH CHANGES — all 17 findings
 incorporated below (2 blockers, 11 major, 4 minor).
 
-- [ ] Migration HAND-WRITTEN (schema.hcl has pre-existing drift: `mcp_servers`,
+- [x] Migration HAND-WRITTEN (schema.hcl has pre-existing drift: `mcp_servers`,
       `project_id` columns missing — reconcile HCL in this PR; never run
       `atlas migrate diff` against the drifted HCL). Up (one tx): `messages.parent_id`
       self-FK CASCADE + index, `conversations.active_leaf_id` FK SET NULL,
@@ -122,25 +133,25 @@ incorporated below (2 blockers, 11 major, 4 minor).
       (UUID tie-break accepted — matches today's display order), leaf = last row,
       parked pending rows matched to their tool-call row by call ID in `data`.
       Down: prune non-active-path rows first, then drop columns. Regenerate atlas.sum.
-- [ ] Storage: `Add` returns the new row ID; `PathToLeaf` upward recursive CTE
+- [x] Storage: `Add` returns the new row ID; `PathToLeaf` upward recursive CTE
       (UNION, cycle-safe) for run history; `DeleteBranch` in ONE tx (subtree CTE +
       active-leaf fallback to the deleted root's parent ONLY when the leaf is inside
       the subtree); NULL-leaf recovery = latest row by `(created_at,id)`, never a
       second root; `SetActiveLeaf`; fork copies the path in one tx (new IDs, settings
       minus `bot_id`, display-only usage/sources, no ledger events).
-- [ ] Concurrency: in-process per-conversation run registry (`beginRun`/`runActive`);
+- [x] Concurrency: in-process per-conversation run registry (`beginRun`/`runActive`);
       send/approvals/bot-execute hold it; edit/regenerate/delete/activate/fork 409
       while a run is active OR an approval is pending (delete included — blocker fix).
-- [ ] Runs: prompt parent = active leaf; run rows chain parent-wise; active leaf =
+- [x] Runs: prompt parent = active leaf; run rows chain parent-wise; active leaf =
       last persisted row on finish/pause/partial failure; `done.messageId` = that row.
       Resume history = path to the parked call's `message_id` (fallback: active-leaf
       path for legacy NULL rows); resume dedupe is POSITIONAL
       (`newFrom = len(processed history)`) on success AND failure, SSE and bot paths —
       no conversation-global payload skip (phantom-variant fix).
-- [ ] Path-aware consumers (all of them): send history/known, edit, regenerate
+- [x] Path-aware consumers (all of them): send history/known, edit, regenerate
       last-user scan, bot runner history/known/resume, `finishRun`/`finishResumed`
       done ID, transcript token estimate + compacted flag, shared transcript.
-- [ ] API: edit = sibling user row (images copied); regenerate = sibling assistant
+- [x] API: edit = sibling user row (images copied); regenerate = sibling assistant
       chain; `POST .../messages/{messageId}/activate` → deepest leaf of the variant
       subtree (max depth, `(created_at,id)` DESC tie-break); `POST .../fork`
       (optional `messageId`, title "Fork of …", refuses active run/pending);
@@ -149,12 +160,12 @@ incorporated below (2 blockers, 11 major, 4 minor).
       `{count,index,ids}`; assistant variants computed per CHAIN (roots = direct
       assistant children of the nearest ancestor user row, often hidden tool-call
       rows); switcher metadata rides the LAST visible assistant row of the chain.
-- [ ] Frontend: reseed keyed on `selectedId + activeLeafId + tail message ID`
+- [x] Frontend: reseed keyed on `selectedId + activeLeafId + tail message ID`
       (not just conversation switch), skipped while streaming; `onDone` invalidates
       the detail query so edited-row IDs remap before the next mutation; branch
       switcher (prev/next + i/n), fork action, "delete this branch" wording;
       mutations disabled while running; switcher hidden for bot conversations.
-- [ ] Tests (review scenarios 1–14): backfill on populated DB incl. ties/paused/
+- [x] Tests (review scenarios 1–14): backfill on populated DB incl. ties/paused/
       truncated (TEST_DATABASE_URL), edit×2 + regenerate×2 + switch both ways,
       multi-leaf determinism, pause with newer sibling + resume approve/deny/re-pause,
       delete-while-pending 409 / active-subtree fallback / inactive-branch no-move /
@@ -162,7 +173,7 @@ incorporated below (2 blockers, 11 major, 4 minor).
       resume-failure no duplicate tail, byte-identical regenerate persists both,
       fork semantics, NULL-leaf recovery, FE reseed/remap/msw 409s, Up/Down on
       populated DB, long-conversation path bounds.
-- [ ] Gates: `make check` (+ storage integration with TEST_DATABASE_URL),
+- [x] Gates: `make check` (+ storage integration with TEST_DATABASE_URL),
       `make fe-check`, live-verify on `:8090`.
 
 ### Phase 1B — organization & discovery (split per adversarial review 2026-11-16)

@@ -10,9 +10,74 @@ import type { Workflow } from "@/lib/types";
 
 let mockWorkflows: Workflow[] = [];
 
+const templateFixture = (over: Record<string, any>): Record<string, any> => ({
+  tagline: "",
+  description: "",
+  icon: "Bot",
+  badge: "",
+  triggerType: "manual",
+  exposeAsTool: false,
+  nodes: [],
+  edges: [],
+  needs: [],
+  workflow: null,
+  ...over,
+});
+
+const mockTemplates = [
+  templateFixture({
+    id: "github-issue-triage",
+    title: "GitHub Issue Triage & AI Summary",
+    category: "DevOps & GitHub",
+    nodes: [{ id: "n1", type: "webhook", name: "GitHub Webhook", position: { x: 0, y: 0 }, data: {} }],
+  }),
+  templateFixture({
+    id: "hacker-news-digest",
+    title: "Hacker News AI Research Digest",
+    category: "AI & Content",
+  }),
+  templateFixture({
+    id: "bitcoin-rate-alert",
+    title: "Crypto Price Threshold Monitor",
+    category: "Alerts & Messaging",
+    nodes: [1, 2, 3, 4, 5].map((i) => ({
+      id: `n${i}`,
+      type: "manual",
+      name: `Step ${i}`,
+      position: { x: i * 100, y: 0 },
+      data: {},
+    })),
+  }),
+];
+
 const server = setupServer(
   http.get("*/api/workflows", () => {
     return HttpResponse.json({ workflows: mockWorkflows });
+  }),
+  http.get("*/api/workflow-templates", () => {
+    return HttpResponse.json({ templates: mockTemplates, count: mockTemplates.length });
+  }),
+  http.post("*/api/workflow-templates/:id/instantiate", async ({ params, request }) => {
+    const body = (await request.json().catch(() => ({}))) as { name?: string; description?: string };
+    const tpl = mockTemplates.find((t) => t.id === params.id);
+    const created: Workflow = {
+      id: `wf-${mockWorkflows.length + 1}`,
+      name: body.name || (tpl?.title as string) || "Untitled",
+      description: body.description || (tpl?.description as string) || "",
+      triggerType: (tpl?.triggerType as string) || "manual",
+      webhookSlug: null,
+      nodes: (tpl?.nodes as Workflow["nodes"]) || [],
+      edges: (tpl?.edges as Workflow["edges"]) || [],
+      exposeAsTool: Boolean(tpl?.exposeAsTool),
+      toolName: "",
+      toolDescription: "",
+      isActive: false,
+      templateId: String(params.id),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    mockWorkflows.push(created);
+    return HttpResponse.json({ created: true, workflow: created }, { status: 201 });
   }),
   http.post("*/api/workflows", async ({ request }) => {
     const body = (await request.json()) as Partial<Workflow>;
@@ -184,6 +249,8 @@ describe("WorkflowsPage", () => {
     await waitFor(() => {
       expect(mockWorkflows).toHaveLength(1);
       expect(mockWorkflows[0].name).toBe("Crypto Price Threshold Monitor");
+      expect(mockWorkflows[0].isActive).toBe(false);
+      expect(mockWorkflows[0].templateId).toBe("bitcoin-rate-alert");
     });
   });
 });
