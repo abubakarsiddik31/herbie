@@ -414,6 +414,8 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	authed.HandleFunc("POST /api/connectors/digest/run", s.handleRunDigest)
 	authed.HandleFunc("GET /api/bot-templates", s.handleListBotTemplates)
 	authed.HandleFunc("POST /api/bot-templates/{id}/instantiate", s.handleInstantiateBotTemplate)
+	authed.HandleFunc("GET /api/workflow-templates", s.handleListWorkflowTemplates)
+	authed.HandleFunc("POST /api/workflow-templates/{id}/instantiate", s.handleInstantiateWorkflowTemplate)
 	authed.HandleFunc("GET /api/bots", s.handleListBots)
 	authed.HandleFunc("POST /api/bots", s.handleCreateBot)
 	authed.HandleFunc("GET /api/bots/{id}", s.handleGetBot)

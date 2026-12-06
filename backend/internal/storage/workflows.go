@@ -39,6 +39,9 @@ type Workflow struct {
 	LastScheduledAt  *time.Time `json:"lastScheduledAt"`
 	// Version is the current graph version (see WorkflowVersion).
 	Version int `json:"version"`
+	// TemplateID is the built-in template this workflow was created from
+	// ("" for hand-built workflows). Provenance only; never patched.
+	TemplateID string `json:"templateId"`
 }
 
 // WorkflowVersion is an immutable snapshot of a workflow graph.
@@ -120,7 +123,7 @@ func (s *Workflows) WithMaxVersions(n int) *Workflows {
 
 const workflowColumns = `id, user_id::text, name, description, trigger_type, webhook_slug, webhook_secret,
 	nodes, edges, expose_as_tool, tool_name, tool_description, tool_require_approval, is_active, created_at, updated_at,
-	schedule_cron, schedule_timezone, last_scheduled_at, version`
+	schedule_cron, schedule_timezone, last_scheduled_at, version, template_id`
 
 func scanWorkflow(row pgx.Row) (Workflow, error) {
 	var w Workflow
@@ -128,7 +131,7 @@ func scanWorkflow(row pgx.Row) (Workflow, error) {
 		&w.ID, &w.UserID, &w.Name, &w.Description, &w.TriggerType, &w.WebhookSlug, &w.WebhookSecret,
 		&w.Nodes, &w.Edges, &w.ExposeAsTool, &w.ToolName, &w.ToolDescription, &w.ToolRequireApproval, &w.IsActive,
 		&w.CreatedAt, &w.UpdatedAt,
-		&w.ScheduleCron, &w.ScheduleTimezone, &w.LastScheduledAt, &w.Version,
+		&w.ScheduleCron, &w.ScheduleTimezone, &w.LastScheduledAt, &w.Version, &w.TemplateID,
 	)
 	return w, err
 }
@@ -160,12 +163,12 @@ func (s *Workflows) Create(ctx context.Context, w Workflow) (Workflow, error) {
 	row := tx.QueryRow(ctx,
 		`INSERT INTO workflows (id, user_id, name, description, trigger_type, webhook_slug, webhook_secret,
 		 nodes, edges, expose_as_tool, tool_name, tool_description, tool_require_approval, is_active,
-		 schedule_cron, schedule_timezone, last_scheduled_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
+		 schedule_cron, schedule_timezone, last_scheduled_at, template_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now(), $17)
 		 RETURNING `+workflowColumns,
 		w.ID, w.UserID, w.Name, w.Description, w.TriggerType, w.WebhookSlug, w.WebhookSecret,
 		w.Nodes, w.Edges, w.ExposeAsTool, w.ToolName, w.ToolDescription, w.ToolRequireApproval, w.IsActive,
-		w.ScheduleCron, w.ScheduleTimezone,
+		w.ScheduleCron, w.ScheduleTimezone, w.TemplateID,
 	)
 	out, err := scanWorkflow(row)
 	if err != nil {
@@ -194,6 +197,24 @@ func (s *Workflows) Get(ctx context.Context, id, userID string) (Workflow, error
 	}
 	if err != nil {
 		return Workflow{}, fmt.Errorf("get workflow: %w", err)
+	}
+	return out, nil
+}
+
+// GetByTemplate returns the user's workflow created from the given template
+// (ErrNotFound when there is none). The unique partial index on
+// (user_id, template_id) guarantees at most one.
+func (s *Workflows) GetByTemplate(ctx context.Context, userID, templateID string) (Workflow, error) {
+	row := s.pool.QueryRow(ctx,
+		`SELECT `+workflowColumns+` FROM workflows WHERE user_id = $1 AND template_id = $2 AND template_id <> ''`,
+		userID, templateID,
+	)
+	out, err := scanWorkflow(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Workflow{}, ErrNotFound
+	}
+	if err != nil {
+		return Workflow{}, fmt.Errorf("get workflow by template: %w", err)
 	}
 	return out, nil
 }

@@ -203,6 +203,8 @@ export interface Workflow {
   nextRunAt?: string | null;
   /** Current graph version; every graph edit creates a new one. */
   version?: number;
+  /** Built-in template this workflow was created from, when any. */
+  templateId?: string;
 }
 
 export interface WorkflowVersion {
