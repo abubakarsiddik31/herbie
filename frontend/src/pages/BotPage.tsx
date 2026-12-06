@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { browserTimezone, formatDateTimeInTimezone } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
 import type { BotFileMeta, BotRoutine } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
@@ -147,9 +148,16 @@ function RoutinesPanel({ botId, botName }: { botId: string; botName: string }) {
                   <code className="font-mono">{routine.schedule}</code>
                   <span>
                     Next run:{" "}
-                    {routine.nextRunAt
-                      ? new Date(routine.nextRunAt).toLocaleString()
-                      : "—"}
+                    {routine.nextRunAt ? (
+                      <>
+                        {formatDateTimeInTimezone(routine.nextRunAt, routine.timezone)}
+                        {routine.timezone !== browserTimezone() && (
+                          <> ({new Date(routine.nextRunAt).toLocaleString()} your time)</>
+                        )}
+                      </>
+                    ) : (
+                      "—"
+                    )}
                   </span>
                   {routine.lastRunAt && (
                     <span>Last run: {new Date(routine.lastRunAt).toLocaleString()}</span>

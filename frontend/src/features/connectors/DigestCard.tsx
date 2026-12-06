@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { TimezoneSelect } from "@/components/ui/timezone-select";
+import { browserTimezone, formatDateTimeInTimezone } from "@/lib/timezones";
 import {
   DIGEST_SOURCES,
   useDeleteDigest,
@@ -42,7 +44,7 @@ export function DigestCard({ digest, slackConnected }: { digest: Digest; slackCo
   const initialSchedule = digest.schedule ?? PRESETS[0].value;
   const [preset, setPreset] = useState(PRESETS.some((p) => p.value === initialSchedule) ? initialSchedule : CUSTOM);
   const [custom, setCustom] = useState(initialSchedule);
-  const [timezone, setTimezone] = useState(digest.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC");
+  const [timezone, setTimezone] = useState(digest.timezone ?? browserTimezone());
   const [sources, setSources] = useState<string[]>(digest.configured ? digest.sources : [...DIGEST_SOURCES]);
   const [windowHours, setWindowHours] = useState(digest.windowHours ?? 24);
   const [slackChannel, setSlackChannel] = useState(digest.slackChannel ?? "");
@@ -139,7 +141,7 @@ export function DigestCard({ digest, slackConnected }: { digest: Digest; slackCo
         )}
         <label className="space-y-1 text-xs">
           <span className="font-medium text-muted-foreground">Timezone</span>
-          <Input aria-label="Timezone" className="h-8 text-xs" value={timezone} onChange={(e) => setTimezone(e.target.value)} />
+          <TimezoneSelect aria-label="Timezone" value={timezone} onChange={setTimezone} className="h-8 text-xs" />
         </label>
         <label className="space-y-1 text-xs">
           <span className="font-medium text-muted-foreground">Look back</span>
@@ -167,7 +169,9 @@ export function DigestCard({ digest, slackConnected }: { digest: Digest; slackCo
 
       {digest.configured && (
         <p className="text-xs text-muted-foreground">
-          Next run {fmt(digest.nextRunAt)} · last run {fmt(digest.lastRunAt)}
+          Next run{" "}
+          {digest.nextRunAt ? formatDateTimeInTimezone(digest.nextRunAt, timezone) : "—"} ·
+          last run {fmt(digest.lastRunAt)}
           {digest.conversationId && (
             <>
               {" · "}

@@ -49,17 +49,21 @@ const (
 var routineParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
 // parseRoutineSchedule validates a routine's schedule and timezone together
-// and returns the compiled schedule. An empty timezone is UTC (time.LoadLocation's
-// contract), matching the store's default.
-func parseRoutineSchedule(schedule, timezone string) (cron.Schedule, error) {
+// and returns the compiled schedule with its location, so callers compute
+// occurrences in the routine's zone (sched.Next(last.In(loc))) — Next on a
+// time in another location interprets the cron fields in that location. An
+// empty timezone is UTC (time.LoadLocation's contract), matching the store's
+// default.
+func parseRoutineSchedule(schedule, timezone string) (cron.Schedule, *time.Location, error) {
 	sched, err := routineParser.Parse(schedule)
 	if err != nil {
-		return nil, fmt.Errorf("invalid 5-field cron schedule (m h dom mon dow): %w", err)
+		return nil, nil, fmt.Errorf("invalid 5-field cron schedule (m h dom mon dow): %w", err)
 	}
-	if _, err := time.LoadLocation(timezone); err != nil {
-		return nil, fmt.Errorf("unknown timezone %q", timezone)
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		return nil, nil, fmt.Errorf("unknown timezone %q", timezone)
 	}
-	return sched, nil
+	return sched, loc, nil
 }
 
 // botRoutineDTO is a routine as the API sees it. nextRunAt is computed
@@ -92,12 +96,12 @@ func toBotRoutineDTO(r storage.BotRoutine) botRoutineDTO {
 	if trigger == "" {
 		trigger = storage.TriggerCron
 	}
-	if sched, err := parseRoutineSchedule(r.Schedule, r.Timezone); err == nil && trigger == storage.TriggerCron {
+	if sched, loc, err := parseRoutineSchedule(r.Schedule, r.Timezone); err == nil && trigger == storage.TriggerCron {
 		last := r.CreatedAt
 		if r.LastRunAt != nil {
 			last = *r.LastRunAt
 		}
-		if n := sched.Next(last); !n.IsZero() {
+		if n := sched.Next(last.In(loc)); !n.IsZero() {
 			s := n.UTC().Format(timeRFC3339)
 			next = &s
 		}
@@ -164,14 +168,9 @@ func (r *botRunner) fireDueRoutines(ctx context.Context) {
 		if routine.TriggerType == storage.TriggerWebhook {
 			continue // event-triggered; never fires on a clock
 		}
-		sched, err := parseRoutineSchedule(routine.Schedule, routine.Timezone)
+		sched, loc, err := parseRoutineSchedule(routine.Schedule, routine.Timezone)
 		if err != nil {
 			s.deps.Log.Error("routine schedule", "err", err, "routine_id", routine.ID)
-			continue
-		}
-		loc, err := time.LoadLocation(routine.Timezone)
-		if err != nil {
-			s.deps.Log.Error("routine timezone", "err", err, "routine_id", routine.ID)
 			continue
 		}
 		last := routine.CreatedAt.In(loc)
@@ -366,7 +365,7 @@ func (s *Server) handleCreateRoutine(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal", "could not generate webhook secret")
 			return
 		}
-	} else if _, err := parseRoutineSchedule(schedule, timezone); err != nil {
+	} else if _, _, err := parseRoutineSchedule(schedule, timezone); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
 		return
 	}
@@ -498,7 +497,7 @@ func (s *Server) handleUpdateRoutine(w http.ResponseWriter, r *http.Request) {
 				timezone = "UTC"
 			}
 		}
-		if _, err := parseRoutineSchedule(schedule, timezone); err != nil {
+		if _, _, err := parseRoutineSchedule(schedule, timezone); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
 			return
 		}

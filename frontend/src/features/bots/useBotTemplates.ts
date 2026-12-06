@@ -1,6 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
+import { browserTimezone } from "@/lib/timezones";
 import type { Bot, BotRoutine } from "@/lib/types";
+
+export { browserTimezone };
 
 export interface BotTemplateTool {
   name: string;
@@ -49,15 +52,6 @@ export function useBotTemplates() {
     queryKey: ["bot-templates"],
     queryFn: () => apiFetch<BotTemplatesResponse>("/api/bot-templates"),
   });
-}
-
-/** The browser's IANA timezone, which becomes the template routine's timezone. */
-export function browserTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
 }
 
 export function useInstantiateBotTemplate() {

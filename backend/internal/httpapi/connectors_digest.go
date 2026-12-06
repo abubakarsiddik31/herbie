@@ -184,7 +184,7 @@ func (s *Server) handlePutDigest(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	if _, err := parseRoutineSchedule(schedule, tz); err != nil {
+	if _, _, err := parseRoutineSchedule(schedule, tz); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
 		return
 	}

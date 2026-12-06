@@ -12,6 +12,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { TimezoneSelect } from "@/components/ui/timezone-select";
+import { browserTimezone, formatDateTimeInTimezone } from "@/lib/timezones";
 import { Switch } from "@/components/ui/switch";
 import { useRegenerateWorkflowWebhook, useRollbackWorkflow, useWorkflowVersions } from "./useWorkflows";
 import type { Workflow } from "@/lib/types";
@@ -40,7 +42,7 @@ export function WorkflowSettingsDialog({
 
   const [scheduleCron, setScheduleCron] = useState(workflow.scheduleCron || "");
   const [scheduleTimezone, setScheduleTimezone] = useState(
-    workflow.scheduleTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    workflow.scheduleTimezone || browserTimezone(),
   );
   const { data: versions } = useWorkflowVersions(workflow.id, open);
   const rollback = useRollbackWorkflow();
@@ -185,18 +187,17 @@ export function WorkflowSettingsDialog({
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor="wf-tz" className="text-xs">Timezone (IANA)</Label>
-                <Input
+                <Label htmlFor="wf-tz" className="text-xs">Timezone</Label>
+                <TimezoneSelect
                   id="wf-tz"
                   value={scheduleTimezone}
-                  onChange={(e) => setScheduleTimezone(e.target.value)}
-                  placeholder="UTC"
-                  className="h-8 font-mono text-xs"
+                  onChange={setScheduleTimezone}
+                  className="h-8 text-xs"
                 />
               </div>
               <p className="text-[10px] text-muted-foreground">
                 Fires only while the workflow is Active. Minimum interval is 1 minute.
-                {workflow.nextRunAt ? ` Next run: ${new Date(workflow.nextRunAt).toLocaleString()}.` : ""}
+                {workflow.nextRunAt ? ` Next run: ${formatDateTimeInTimezone(workflow.nextRunAt, scheduleTimezone || workflow.scheduleTimezone || "UTC")}.` : ""}
               </p>
             </div>
           )}

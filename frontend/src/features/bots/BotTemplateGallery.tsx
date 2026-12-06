@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
 import { AlertTriangle, ArrowRight, Check, Clock, Loader2, Plus, Wallet, Wrench } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { browserTimezone, timezoneLabel } from "@/lib/timezones";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -100,7 +101,8 @@ function TemplateCard({
             <Clock className="mt-0.5 size-3 shrink-0" />
             <span>
               A routine <span className="font-medium">“{routine.name}”</span> —{" "}
-              <code className="font-mono">{routine.schedule}</code> in your timezone.{" "}
+              <code className="font-mono">{routine.schedule}</code> in{" "}
+              {timezoneLabel(browserTimezone())}.{" "}
               <span className="font-medium">Paused</span> until you turn it on.
             </span>
           </li>
