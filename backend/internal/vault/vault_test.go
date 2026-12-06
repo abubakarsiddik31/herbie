@@ -134,6 +134,11 @@ func TestRedactSecrets(t *testing.T) {
 			expected: "API key: [REDACTED_API_KEY]",
 		},
 		{
+			name:     "herbie api key pattern",
+			input:    "key hbk_0123456789abcdef_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd leaked",
+			expected: "key [REDACTED_API_KEY] leaked",
+		},
+		{
 			name:     "json secret field",
 			input:    `{"status":"ok","token":"my-super-secret-token"}`,
 			expected: `{"status":"ok","token":"[REDACTED]"}`,

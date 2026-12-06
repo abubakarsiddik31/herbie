@@ -227,11 +227,12 @@ func open(e keyEntry, data []byte) ([]byte, error) {
 
 // Common token regex patterns for redaction
 var (
-	bearerPattern = regexp.MustCompile(`(?i)(bearer\s+)([A-Za-z0-9_\-\.~+/=]{8,})`)
-	githubPattern = regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9_]{16,}\b`)
-	slackPattern  = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9\-]{10,}\b`)
-	apiKeyPattern = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{20,}\b`)
-	jsonAuthRegex = regexp.MustCompile(`(?i)"(password|secret|token|apiKey|access_token|refresh_token)"\s*:\s*"([^"]+)"`)
+	bearerPattern    = regexp.MustCompile(`(?i)(bearer\s+)([A-Za-z0-9_\-\.~+/=]{8,})`)
+	githubPattern    = regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9_]{16,}\b`)
+	slackPattern     = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9\-]{10,}\b`)
+	apiKeyPattern    = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{20,}\b`)
+	herbieKeyPattern = regexp.MustCompile(`\bhbk_[A-Za-z0-9_\-]{8,}\b`)
+	jsonAuthRegex    = regexp.MustCompile(`(?i)"(password|secret|token|apiKey|access_token|refresh_token)"\s*:\s*"([^"]+)"`)
 )
 
 // RedactSecrets scrubs known secret values and common token patterns from strings.
@@ -255,6 +256,7 @@ func RedactSecrets(text string, knownSecrets []string) string {
 	res = githubPattern.ReplaceAllString(res, "[REDACTED_GITHUB_TOKEN]")
 	res = slackPattern.ReplaceAllString(res, "[REDACTED_SLACK_TOKEN]")
 	res = apiKeyPattern.ReplaceAllString(res, "[REDACTED_API_KEY]")
+	res = herbieKeyPattern.ReplaceAllString(res, "[REDACTED_API_KEY]")
 	res = jsonAuthRegex.ReplaceAllString(res, `"$1":"[REDACTED]"`)
 
 	return res

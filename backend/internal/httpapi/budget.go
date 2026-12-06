@@ -341,7 +341,8 @@ func (s *Server) suspended(ctx context.Context, userID string) (storage.UserBudg
 }
 
 // suspendedAllowed lists what a suspended user may still do: read anything,
-// delete their own account, and revoke sessions.
+// delete their own account, revoke sessions, and revoke API keys (a leaked
+// key must stay revocable while suspended).
 func suspendedAllowed(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -349,7 +350,8 @@ func suspendedAllowed(r *http.Request) bool {
 	case http.MethodPost:
 		return r.URL.Path == "/api/account/delete"
 	case http.MethodDelete:
-		return r.URL.Path == "/api/account/sessions" || strings.HasPrefix(r.URL.Path, "/api/account/sessions/")
+		return r.URL.Path == "/api/account/sessions" || strings.HasPrefix(r.URL.Path, "/api/account/sessions/") ||
+			strings.HasPrefix(r.URL.Path, "/api/api-keys/")
 	}
 	return false
 }

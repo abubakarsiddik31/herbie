@@ -43,6 +43,34 @@ func TestLoadToolOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadPublicAPIDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/gc")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("GEMINI_API_KEY", "k")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PublicAPIEnabled || cfg.MaxAPIKeysPerUser != 20 {
+		t.Fatalf("public API defaults: enabled=%v max=%d, want false/20", cfg.PublicAPIEnabled, cfg.MaxAPIKeysPerUser)
+	}
+
+	t.Setenv("PUBLIC_API_ENABLED", "true")
+	t.Setenv("MAX_API_KEYS_PER_USER", "7")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.PublicAPIEnabled || cfg.MaxAPIKeysPerUser != 7 {
+		t.Fatalf("public API overrides: enabled=%v max=%d, want true/7", cfg.PublicAPIEnabled, cfg.MaxAPIKeysPerUser)
+	}
+
+	t.Setenv("MAX_API_KEYS_PER_USER", "not-a-number")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error for invalid MAX_API_KEYS_PER_USER")
+	}
+}
+
 func TestLoadRequiresSecrets(t *testing.T) {
 	t.Setenv("APP_PORT", "8080")
 	t.Setenv("DATABASE_URL", "postgres://localhost/gc")

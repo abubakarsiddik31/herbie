@@ -120,11 +120,19 @@ func (s *Server) settingsPatch(in conversationSettingsInput) (storage.Conversati
 // validateModelID accepts the auto alias (needs at least one configured
 // provider) and catalog models whose provider key is configured.
 func (s *Server) validateModelID(id string) error {
+	return validateModelIDForProviderKeys(id, s.modelKeys())
+}
+
+// validateModelIDForProviderKeys is validateModelID against an explicit
+// key set (e.g. a user's merged server + BYOK keys). Empty id is allowed
+// (conversation settings treat it as "reset"); public-API callers must
+// reject empty model themselves before calling.
+func validateModelIDForProviderKeys(id string, keys chat.ProviderKeys) error {
 	if id == "" {
 		return nil
 	}
 	if id == chat.AutoModelID {
-		if len(chat.Available(s.modelKeys())) == 0 {
+		if len(chat.Available(keys)) == 0 {
 			return errors.New("auto model requires a configured provider")
 		}
 		return nil
@@ -133,7 +141,7 @@ func (s *Server) validateModelID(id string) error {
 	if !ok {
 		return errors.New("unknown model " + id)
 	}
-	if !chat.HasProvider(s.modelKeys(), spec.Provider) {
+	if !chat.HasProvider(keys, spec.Provider) {
 		return errors.New("model " + id + " is not configured on this server")
 	}
 	return nil

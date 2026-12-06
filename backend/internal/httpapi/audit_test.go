@@ -106,10 +106,12 @@ func newAuditFixture(t *testing.T) *auditFixture {
 			FrontendOrigin:      "http://localhost:5173",
 			AppURL:              "http://localhost:5173",
 			AuthRateLimitWindow: time.Minute,
+			PublicAPIEnabled:    true,
 		},
 		Log:      slog.New(slog.NewJSONHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Auth:     svc,
 		Tokens:   tm,
+		APIKeys:  newFakeAPIKeys(),
 		Profiles: newFakeProfiles(),
 		Mailer:   f.mail,
 		Users:    &fakeAdminUsersStore{users: []auth.UserRecord{{ID: "admin-1", Role: "admin"}, {ID: "user-2", Role: "user"}}},
@@ -203,6 +205,8 @@ var privilegedCases = []auditCase{
 	{"user tool create", "POST", "/api/tools", "user", secretBody, "vault", "user_tool", "create", ""},
 	{"user tool update", "PATCH", "/api/tools/tool-1", "user", secretBody, "vault", "user_tool", "update", ""},
 	{"user tool delete", "DELETE", "/api/tools/tool-1", "user", nil, "vault", "user_tool", "delete", "id=tool-1"},
+	{"api key create", "POST", "/api/api-keys", "user", secretBody, "security", "api_key", "create", ""},
+	{"api key revoke", "DELETE", "/api/api-keys/00000000-0000-0000-0000-000000000001", "user", nil, "security", "api_key", "revoke", "id=00000000-0000-0000-0000-000000000001"},
 }
 
 func TestPrivilegedRoutesAudited(t *testing.T) {

@@ -106,6 +106,13 @@ func (a *AuthTokens) ConsumeReset(ctx context.Context, tokenHash, passwordHash s
 		userID); err != nil {
 		return "", fmt.Errorf("revoke sessions after reset: %w", err)
 	}
+	// A password reset also revokes every API key: reset means the account
+	// credentials were compromised, and keys are separate long-lived secrets.
+	if _, err := tx.Exec(ctx,
+		`UPDATE api_keys SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+		userID); err != nil {
+		return "", fmt.Errorf("revoke api keys after reset: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", fmt.Errorf("commit reset: %w", err)
 	}

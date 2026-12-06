@@ -112,6 +112,10 @@ var exportTables = []struct {
 	{"providerKeys", `SELECT row_to_json(t) FROM (
 		SELECT provider, created_at, updated_at FROM user_provider_keys WHERE user_id = $1
 	) t`},
+	{"apiKeys", `SELECT row_to_json(t) FROM (
+		SELECT id, name, prefix, scopes, created_at, last_used_at, expires_at, revoked_at
+		FROM api_keys WHERE user_id = $1
+	) t`},
 	{"oauthAccounts", `SELECT row_to_json(t) FROM (
 		SELECT provider, created_at FROM oauth_accounts WHERE user_id = $1
 	) t`},
@@ -147,7 +151,7 @@ var secretKeys = map[string]bool{
 	"token": true, "tokens": true, "secret": true, "client_secret": true, "password": true,
 	"passwd": true, "webhook_secret": true, "headers": true, "cookie": true,
 	"cookies": true, "set_cookie": true, "encrypted_key": true, "private_key": true,
-	"bearer": true,
+	"bearer": true, "key_hash": true,
 }
 
 func normalizeKey(key string) string {
