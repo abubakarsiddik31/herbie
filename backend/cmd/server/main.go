@@ -496,6 +496,7 @@ func main() {
 		Workflows:        storage.NewWorkflows(pool).WithMaxVersions(cfg.MaxWorkflowVersions),
 		MCPServers:       storage.NewMCPServers(pool),
 		Audits:           storage.NewAudits(pool),
+		APIKeys:          storage.NewAPIKeys(pool),
 		Vault:            vaultRing,
 		Vectors:          vectors,
 		Objects:          objects,

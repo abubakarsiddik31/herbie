@@ -39,9 +39,12 @@ type ServerDeps struct {
 	// OAuth lists the configured social-login providers in display
 	// order. Empty = password auth only; the login UI hides the
 	// provider buttons.
-	OAuth    []*oauth.Provider
-	Vault    *vault.Vault
-	Audits   storage.AuditStore
+	OAuth  []*oauth.Provider
+	Vault  *vault.Vault
+	Audits storage.AuditStore
+	// APIKeys backs the public-API key management endpoints and /v1 auth;
+	// nil = /v1 answers 503 and management answers 501.
+	APIKeys  APIKeyStore
 	Shares   ShareStore
 	Profiles ProfileStore
 	Users    UserAdminStore
@@ -199,6 +202,8 @@ type Server struct {
 	// authLimiter throttles unauthenticated credential endpoints (per
 	// process; nil in unit servers that build Server directly).
 	authLimiter *ratelimit.Limiter
+	// apiAuthIPLimiter bounds unauthenticated API-key guessing per IP.
+	apiAuthIPLimiter *ratelimit.Limiter
 	// webhookLimiter throttles the public routine-webhook endpoint: one
 	// bucket per client IP and one per verified routine token.
 	webhookIPLimiter    *ratelimit.Limiter
@@ -244,6 +249,7 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 		s.deps.Usage = meteredUsage{UsageStore: deps.Usage, metrics: s.metrics}
 	}
 	s.authLimiter = ratelimit.New(deps.Cfg.AuthRateLimitMax, deps.Cfg.AuthRateLimitWindow)
+	s.apiAuthIPLimiter = ratelimit.New(apiKeyAuthIPMax, apiKeyAuthWindow)
 	s.webhookIPLimiter = ratelimit.New(routineWebhookIPMax, routineWebhookWindow)
 	s.webhookTokenLimiter = ratelimit.New(routineWebhookTokenMax, routineWebhookWindow)
 	s.wfWebhookIPLimiter = ratelimit.New(wfWebhookIPMax, wfWebhookWindow)
@@ -294,6 +300,9 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.privileged(authed, "DELETE /api/account/sessions/{id}", auditSpec{CallerType: "security", Tool: "sessions", Action: "revoke", PathValues: []string{"id"}}, http.HandlerFunc(s.handleRevokeSession))
 	s.privileged(authed, "GET /api/account/export", auditSpec{CallerType: "account", Tool: "account", Action: "export"}, http.HandlerFunc(s.handleExportAccount))
 	s.privileged(authed, "POST /api/account/delete", auditSpec{CallerType: "account", Tool: "account", Action: "delete", ActorRemoved: true}, http.HandlerFunc(s.handleDeleteAccount))
+	authed.HandleFunc("GET /api/api-keys", s.handleListAPIKeys)
+	s.privileged(authed, "POST /api/api-keys", auditSpec{CallerType: "security", Tool: "api_key", Action: "create", BodyFields: true, ResultID: true}, http.HandlerFunc(s.handleCreateAPIKey))
+	s.privileged(authed, "DELETE /api/api-keys/{id}", auditSpec{CallerType: "security", Tool: "api_key", Action: "revoke", PathValues: []string{"id"}}, http.HandlerFunc(s.handleRevokeAPIKey))
 	authed.HandleFunc("GET /api/profile", s.handleGetProfile)
 	authed.HandleFunc("PATCH /api/profile", s.handlePatchProfile)
 	authed.HandleFunc("GET /api/memories", s.handleListMemories)
@@ -488,6 +497,13 @@ func newServer(deps ServerDeps) (*Server, http.Handler) {
 	s.privileged(authed, "POST /api/admin/users/{id}/unsuspend", auditSpec{CallerType: "admin", Tool: "budget", Action: "unsuspend", Role: "admin", Summary: targetSummary}, http.HandlerFunc(s.handleAdminUnsuspend))
 
 	s.mux.Handle("/api/", s.requireAuth(s.requireActive(authed)))
+
+	// Public API (/v1): API-key authenticated on the root mux, never inside
+	// the JWT authed mux. Increment 1 mounts only the authenticated 404
+	// placeholder; models/completions routes land on this same gate.
+	s.mux.Handle("/v1/", s.authenticateAPIKey(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeOpenAIError(w, http.StatusNotFound, "not_found", "invalid_request_error", nil, "not found")
+	})))
 
 	return s, withCORS(deps.Cfg.FrontendOrigin, securityHeaders(requestID(s.instrument(s.recoverPanics(s.mux)))))
 }

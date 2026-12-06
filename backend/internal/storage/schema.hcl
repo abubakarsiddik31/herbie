@@ -309,6 +309,81 @@ table "refresh_tokens" {
   }
 }
 
+table "api_keys" {
+  schema = schema.public
+  column "id" {
+    type    = uuid
+    null    = false
+    default = sql("gen_random_uuid()")
+  }
+  column "user_id" {
+    type = uuid
+    null = false
+  }
+  column "organization_id" {
+    type = uuid
+    null = true
+  }
+  column "name" {
+    type = text
+    null = false
+  }
+  column "prefix" {
+    type = text
+    null = false
+  }
+  column "key_hash" {
+    type = text
+    null = false
+  }
+  column "scopes" {
+    type    = sql("text[]")
+    null    = false
+    default = sql("'{}'::text[]")
+  }
+  column "created_at" {
+    type    = timestamptz
+    null    = false
+    default = sql("now()")
+  }
+  column "last_used_at" {
+    type = timestamptz
+    null = true
+  }
+  column "expires_at" {
+    type = timestamptz
+    null = true
+  }
+  column "revoked_at" {
+    type = timestamptz
+    null = true
+  }
+  primary_key {
+    columns = [column.id]
+  }
+  foreign_key "api_keys_user_id_fkey" {
+    columns     = [column.user_id]
+    ref_columns = [table.users.column.id]
+    on_delete   = CASCADE
+  }
+  index "api_keys_key_hash_key" {
+    unique  = true
+    columns = [column.key_hash]
+  }
+  index "idx_api_keys_user" {
+    on {
+      column = column.user_id
+    }
+    on {
+      column = column.created_at
+      desc   = true
+    }
+  }
+  check "api_keys_scopes_check" {
+    expr = sql("cardinality(scopes) > 0 AND scopes <@ ARRAY['models:read','chat:completions:create']::text[]")
+  }
+}
+
 table "auth_tokens" {
   schema = schema.public
   column "id" {

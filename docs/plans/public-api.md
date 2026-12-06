@@ -1,18 +1,21 @@
 # Public API — execution plan
 
-Status: planned 2026-12-06. Decisions locked: **stateless OpenAI-compatible
-completions first**, **scoped per-user API keys** (nullable organization from
-day one), **outbound webhooks in phase 2**. Source item: TODO.md "Public API"
+Status: planned 2026-12-06; phase 0 committed (see below); increment 1
+(`feat/api-keys`) implemented 2026-12-06, increments 2+ pending. Decisions
+locked: **stateless OpenAI-compatible completions first**, **scoped
+per-user API keys** (nullable organization from day one), **outbound
+webhooks in phase 2**. Source item: TODO.md "Public API"
 (platform direction: public API + keys + OpenAPI + webhooks, then
 workspaces/roles/SSO, then SDKs/CLI, marketplace last).
 
 ## Prerequisite (phase 0)
 
 Land the current P1 work first so this starts from a clean `main`: the
-uncommitted changes on `feat/bot-timezone-ux` (bot timezone UX + workflow
-template gallery + TODO corrections). One PR is acceptable; splitting into
-`feat/bot-timezone-ux` and `feat/workflow-template-gallery` is cleaner.
-Every increment below then follows the repo pipeline: one branch per item,
+changes on `feat/bot-timezone-ux` (bot timezone UX + workflow
+template gallery + TODO corrections), committed 2026-12-06 as three commits
+(`feat(bots)`, `feat(workflows)`, `docs`). `feat/api-keys` is stacked on
+that branch until it merges; rebase before its PR merges. Every increment
+below then follows the repo pipeline: one branch per item,
 adversarial plan review for migrations/security seams, `make check` +
 `make fe-check`, live-verify on `:8090` before merge.
 
@@ -96,7 +99,7 @@ list; v1: `models:read`, `chat:completions:create`), `created_at`,
 
 | # | Branch | Scope | Migration | Plan-review |
 |---|--------|-------|-----------|-------------|
-| 1 | `feat/api-keys` | Table + storage + management API + auth middleware + config flag | yes | yes |
+| 1 | `feat/api-keys` ✓ | Table + storage + management API + auth middleware + config flag | yes | yes |
 | 2 | `feat/public-models` | `/v1/models` (+rate limit wiring) | no | no |
 | 3 | `feat/openai-chat-completions` | Non-streaming completions, budgets/metering, OpenAI errors | no | yes |
 | 4 | `feat/openai-streaming` | SSE chunk streaming + mid-stream error semantics | no | no |
@@ -118,6 +121,56 @@ Out of scope: endpoints consuming keys, UI. Acceptance: Go tests for
 hash-only storage, secret shown once, revoked/expired/suspended rejection,
 scope enforcement, cross-user revoke 404, key cap; storage integration test
 against `TEST_DATABASE_URL`; migration lint green.
+
+Locked semantics (adversarial plan review, 2026-12-06 — PROCEED WITH
+CHANGES; all of the following land in increment 1):
+
+- Secret: `hbk_<16 hex chars>_<base64url(32 random bytes)>`; lookup is by
+  `hex(sha256(whole secret))` only (unique index), prefix is display-only.
+  Uniform 401 `invalid_api_key` for malformed/unknown/revoked/expired;
+  length cap before DB work; bounded regenerate on hash collision.
+- Management contract: `GET /api/api-keys` → `{enabled, keys}` (all keys,
+  newest first, no hash/secret); `POST` (flag on) → flat `201` incl. the
+  one-time `key` field + `Cache-Control: no-store`; `DELETE` → `204` first
+  revoke, `404` repeat/cross-user/malformed. Flag off: GET still lists,
+  POST → `403 public_api_disabled`, DELETE still works so pre-disable keys
+  can be revoked. Store nil → `501`. Name: sanitized, 1–64 runes.
+- Mounting: `/v1/` on the root mux, never inside the JWT `authed` mux;
+  API-key identity uses its own context keys (never `withUser`). Cross-
+  surface tests both directions.
+- Migration timestamp strictly after the current maximum; FK cascade from
+  users; unique `key_hash`; `scopes text[]` with allowlist check; index on
+  `(user_id, created_at DESC)`; nullable `organization_id` with **no** FK
+  and no input accepted in v1 (always NULL = personal key).
+- Suspended users: API-key DELETE joins `suspendedAllowed`;
+  `requireAPIKey` enforces suspension on every `/v1` route (fail-closed
+  when budgets are enabled). Password reset revokes all active API keys in
+  the same transaction as session revocation; session revoke does not.
+- Scopes: constants + allowlist; create canonicalizes (trim/dedupe/order),
+  rejects empty/unknown; middleware is AND-semantics and zero required
+  scopes denies all. Route table: models → `models:read`, completions →
+  `chat:completions:create`, openapi.json → `models:read`.
+- Key cap is enforced atomically in storage `Create` (advisory lock +
+  active count in-tx; "active" = not revoked and not expired), sentinel →
+  `400 api_key_limit_reached`. Concurrency integration test required.
+- Audit: POST/DELETE go through `privileged` (golden registry updated);
+  GET stays ordinary. Create response is flat so `ResultID` works; the
+  secret must never appear in audit summaries.
+- `/v1` errors use a dedicated OpenAI-envelope writer (sets `errCode`);
+  management routes keep the existing `writeError` shape.
+- Config: `PUBLIC_API_ENABLED` (default false), `MAX_API_KEYS_PER_USER`
+  (default 20; `<=0` → 20 in handlers); routes register unconditionally;
+  `ServerDeps.APIKeys` + `main.go` wiring; config tests + `.env.example`.
+- Model validation: land only the pure
+  `validateModelIDForProviderKeys(id, keys)` helper in increment 1
+  (`validateModelID` wraps it; no caller changes yet).
+- `last_used_at`: conditional SQL + middleware-side staleness check
+  (≥1 min), best-effort (log, never fail the request).
+- Abuse bounds: per-IP limiter on unauthenticated `/v1` auth attempts;
+  `allowAuth` throttle on key creation; DELETE stays unthrottled.
+- Privacy: account export gains an `apiKeys` allowlist table (never
+  `key_hash`; `key_hash` also joins the redactor secret-key set); user
+  deletion cascades (FK). Vault redaction learns the `hbk_` pattern.
 
 ### 2. Public models
 

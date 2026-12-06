@@ -63,6 +63,9 @@ const (
 	roleKey    ctxKey = 2
 	sessionKey ctxKey = 3
 	stateKey   ctxKey = 4
+	// apiKeyKey carries the /v1 API-key identity. It is deliberately NOT
+	// set via withUser, so API keys never authenticate the JWT surface.
+	apiKeyKey ctxKey = 5
 )
 
 func withUser(ctx context.Context, userID string, role ...string) context.Context {

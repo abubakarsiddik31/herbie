@@ -81,6 +81,10 @@ type Config struct {
 	// AllowUserProviderKeys lets users store their own provider keys, which
 	// override the server keys for their runs.
 	AllowUserProviderKeys bool
+	// PublicAPIEnabled gates the /v1 API and API-key authentication.
+	// MaxAPIKeysPerUser caps a user's active (unrevoked, unexpired) keys.
+	PublicAPIEnabled  bool
+	MaxAPIKeysPerUser int
 
 	// User-tool runtime settings.
 	ToolHTTPTimeout       time.Duration
@@ -315,6 +319,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	maxBots, err := envInt("MAX_BOTS_PER_USER", 20)
+	if err != nil {
+		return Config{}, err
+	}
+	maxAPIKeys, err := envInt("MAX_API_KEYS_PER_USER", 20)
 	if err != nil {
 		return Config{}, err
 	}
@@ -576,6 +584,8 @@ func Load() (Config, error) {
 		OpenAIReplayReasoning:     envBool("OPENAI_REPLAY_REASONING", false),
 		MemoryCaptureModel:        os.Getenv("MEMORY_CAPTURE_MODEL"),
 		AllowUserProviderKeys:     envBool("ALLOW_USER_PROVIDER_KEYS", false),
+		PublicAPIEnabled:          envBool("PUBLIC_API_ENABLED", false),
+		MaxAPIKeysPerUser:         maxAPIKeys,
 		AppURL:                    os.Getenv("APP_URL"),
 		SemanticSearchEnabled:     envBool("SEMANTIC_SEARCH_ENABLED", false),
 		EmailVerificationRequired: envBool("EMAIL_VERIFICATION_REQUIRED", false),
